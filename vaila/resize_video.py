@@ -10,9 +10,9 @@ This script provides tools for improving pose detection in videos:
 
 Version:
 --------
-0.4.5
+0.4.19
 Create: 27 April 2025
-update: 24 September 2026
+update: 01 December 2026
 
 Author:
 -------
@@ -654,7 +654,54 @@ def validate_scale_factor(value, status_var):
 VIDEO_EXTENSIONS = (".mp4", ".avi", ".mov", ".mkv")
 
 
-def format_resize_cli_command(input_path, output_dir, scale_factor, roi=None, recursive=False):
+def load_crop_metadata(json_path):
+    """Load crop ROI and scale factor from a resize_video metadata JSON.
+
+    Accepts files written by ``resize_with_opencv`` (``*_metadata.json``) or a
+    renamed copy such as ``modelo.json``. Crop-less full-resize metadata is
+    rejected so callers always get an explicit ROI.
+    """
+    path = Path(json_path).expanduser()
+    if not path.is_file():
+        raise FileNotFoundError(f"Metadata JSON not found: {path}")
+
+    with open(path, encoding="utf-8") as handle:
+        metadata = json.load(handle)
+
+    if not isinstance(metadata, dict):
+        raise ValueError("Metadata JSON must be an object")
+
+    crop = metadata.get("crop")
+    if not isinstance(crop, dict):
+        raise ValueError("Metadata JSON must include a crop object with x, y, width, height")
+    if metadata.get("crop_applied") is False:
+        raise ValueError(
+            "Metadata JSON has crop_applied=false; use --roi or interactive crop instead"
+        )
+
+    try:
+        x = int(crop["x"])
+        y = int(crop["y"])
+        width = int(crop["width"])
+        height = int(crop["height"])
+    except (KeyError, TypeError, ValueError) as exc:
+        raise ValueError("Metadata crop must include integer x, y, width, height") from exc
+    if width < 1 or height < 1:
+        raise ValueError("Metadata crop width and height must be positive")
+
+    try:
+        scale_factor = int(metadata.get("scale_factor", 1))
+    except (TypeError, ValueError) as exc:
+        raise ValueError("Metadata scale_factor must be a positive integer") from exc
+    if scale_factor < 1:
+        raise ValueError("Metadata scale_factor must be a positive integer")
+
+    return {"roi": (x, y, width, height), "scale_factor": scale_factor, "raw": metadata}
+
+
+def format_resize_cli_command(
+    input_path, output_dir, scale_factor, roi=None, recursive=False, metadata=None
+):
     """Format the headless command corresponding to a GUI resize operation."""
     command = [
         "python",
@@ -667,7 +714,9 @@ def format_resize_cli_command(input_path, output_dir, scale_factor, roi=None, re
         "--scale",
         str(scale_factor),
     ]
-    if roi is not None:
+    if metadata is not None:
+        command.extend(["--metadata", str(metadata)])
+    elif roi is not None:
         command.extend(["--roi", *(str(value) for value in roi)])
     if recursive:
         command.append("--recursive")
@@ -688,8 +737,23 @@ def iter_video_files(input_path, recursive=False):
     )
 
 
-def run_resize_cli(input_path, output_dir, scale_factor=1, roi=None, recursive=False):
+def run_resize_cli(
+    input_path, output_dir, scale_factor=1, roi=None, recursive=False, metadata=None
+):
     """Resize one video or all supported videos in a directory without Tkinter."""
+    normalized_roi = None
+    if metadata is not None:
+        try:
+            loaded = load_crop_metadata(metadata)
+        except (OSError, ValueError, json.JSONDecodeError) as exc:
+            print(f"Error: {exc}")
+            return 1
+        normalized_roi = loaded["roi"]
+        if scale_factor is None:
+            scale_factor = loaded["scale_factor"]
+        print(f"Loaded crop metadata from: {metadata}")
+        print(f"  ROI: {normalized_roi}  scale: {loaded['scale_factor']}x")
+
     try:
         scale = int(scale_factor)
     except (TypeError, ValueError):
@@ -706,7 +770,7 @@ def run_resize_cli(input_path, output_dir, scale_factor=1, roi=None, recursive=F
 
     destination = Path(output_dir).expanduser()
     destination.mkdir(parents=True, exist_ok=True)
-    if roi is not None:
+    if normalized_roi is None and roi is not None:
         try:
             normalized_roi = tuple(int(value) for value in roi)
         except (TypeError, ValueError):
@@ -715,8 +779,6 @@ def run_resize_cli(input_path, output_dir, scale_factor=1, roi=None, recursive=F
         if len(normalized_roi) != 4:
             print("Error: ROI must contain x y width height")
             return 1
-    else:
-        normalized_roi = None
 
     print(
         f"Processing {len(videos)} video(s) with scale {scale}x"
@@ -810,7 +872,8 @@ def batch_resize_videos(parent=None):
     help_frame.pack(fill=tk.X)
 
     help_text = """Note: For cropped videos, a metadata file is saved that allows
-converting MediaPipe coordinates back to the original video dimensions."""
+converting MediaPipe coordinates back to the original video dimensions.
+Use Load Crop JSON to re-apply a saved modelo.json / *_metadata.json ROI."""
 
     Label(help_frame, text=help_text, justify=tk.LEFT, wraplength=500).pack(fill=tk.X)
 
@@ -876,6 +939,22 @@ converting MediaPipe coordinates back to the original video dimensions."""
         height=2,
     ).pack(pady=5)
 
+    # Re-apply a previously saved crop metadata JSON to the input directory.
+    Button(
+        buttons_frame,
+        text="Load Crop JSON",
+        command=lambda: load_crop_json_and_apply(
+            input_dir_var,
+            output_dir_var,
+            scale_entry,
+            status_var,
+            root,
+        ),
+        font=("Arial", 11, "bold"),
+        width=25,
+        height=2,
+    ).pack(pady=5)
+
     # Revert MediaPipe, YOLO or vailá coordinates button
     Button(
         buttons_frame,
@@ -885,6 +964,72 @@ converting MediaPipe coordinates back to the original video dimensions."""
         width=50,
         height=3,
     ).pack(pady=5)
+
+    def load_crop_json_and_apply(input_dir_var, output_dir_var, scale_entry, status_var, root):
+        """Load a saved crop metadata JSON and batch-apply it to input videos."""
+        json_path = filedialog.askopenfilename(
+            title="Select Crop Metadata JSON",
+            filetypes=[("JSON files", "*.json"), ("All files", "*.*")],
+        )
+        if not json_path:
+            return
+
+        try:
+            loaded = load_crop_metadata(json_path)
+        except (OSError, ValueError, json.JSONDecodeError) as exc:
+            messagebox.showerror("Error", f"Could not load crop metadata:\n{exc}", parent=root)
+            return
+
+        roi = loaded["roi"]
+        scale_factor = loaded["scale_factor"]
+        x, y, width, height = roi
+        scale_entry.delete(0, tk.END)
+        scale_entry.insert(0, str(scale_factor))
+
+        input_dir = input_dir_var.get()
+        if input_dir == "No directory selected" or not os.path.isdir(input_dir):
+            input_dir = str(Path(json_path).parent)
+            input_dir_var.set(input_dir)
+
+        output_dir = output_dir_var.get()
+        if output_dir == "No directory selected" or not os.path.isdir(output_dir):
+            messagebox.showerror("Error", "Please select a valid output directory", parent=root)
+            return
+
+        confirm = messagebox.askyesno(
+            "Apply crop JSON?",
+            (
+                f"Loaded: {os.path.basename(json_path)}\n"
+                f"ROI: x={x}, y={y}, width={width}, height={height}\n"
+                f"Scale: {scale_factor}x\n\n"
+                f"Apply to every video in:\n{input_dir}?"
+            ),
+            parent=root,
+        )
+        if not confirm:
+            status_var.set("Load Crop JSON canceled")
+            return
+
+        print(
+            ">> Equivalent CLI:",
+            format_resize_cli_command(
+                input_dir,
+                output_dir,
+                scale_factor,
+                roi=roi,
+                metadata=json_path,
+            ),
+        )
+        status_var.set(f"Applying crop JSON ROI ({x},{y},{width},{height}) at {scale_factor}x...")
+        start_batch_processing(
+            input_dir,
+            output_dir,
+            scale_factor,
+            False,
+            status_var,
+            root,
+            roi=roi,
+        )
 
     def select_input_dir(var):
         directory = filedialog.askdirectory(title="Select Directory with Videos")
@@ -1423,7 +1568,12 @@ def main(argv=None):
     )
     parser.add_argument("-i", "--input", help="video file or directory containing videos")
     parser.add_argument("-o", "--output", help="output directory")
-    parser.add_argument("--scale", type=int, default=1, help="integer scale factor (default: 1)")
+    parser.add_argument(
+        "--scale",
+        type=int,
+        default=None,
+        help="integer scale factor (default: 1, or scale_factor from --metadata)",
+    )
     parser.add_argument(
         "--roi",
         nargs=4,
@@ -1432,20 +1582,28 @@ def main(argv=None):
         help="crop rectangle in source pixels; applies to every input video",
     )
     parser.add_argument(
+        "--metadata",
+        help="crop/resize metadata JSON (modelo.json or *_metadata.json); sets ROI and default scale",
+    )
+    parser.add_argument(
         "--recursive", action="store_true", help="search input subdirectories recursively"
     )
     args = parser.parse_args(argv)
+    if args.metadata and args.roi is not None:
+        parser.error("use either --metadata or --roi, not both")
     if args.input:
         if not args.output:
             parser.error("--output is required when --input is used")
+        scale_factor = args.scale if args.scale is not None else (None if args.metadata else 1)
         return run_resize_cli(
             args.input,
             args.output,
-            scale_factor=args.scale,
+            scale_factor=scale_factor,
             roi=args.roi,
             recursive=args.recursive,
+            metadata=args.metadata,
         )
-    if args.output or args.roi or args.recursive or args.scale != 1:
+    if args.output or args.roi or args.recursive or args.metadata or args.scale is not None:
         parser.error("--input is required for command-line processing")
     run_resize_video()
     return 0

@@ -6,7 +6,7 @@ Author: Paulo Roberto Pereira Santiago
 Email: paulosantiago@usp.br
 GitHub: https://github.com/vaila-multimodaltoolbox/vaila
 Creation Date: 07 October 2024
-Update Date: 25 November 2026
+Update Date: 27 November 2026
 Version: 0.4.19
 
 Example of usage:
@@ -358,7 +358,7 @@ if platform.system() == "Darwin":  # macOS
         pass
 
 text = r"""
-    vailá - 25.Nov.2026 v0.4.19 (Python 3.12.16)
+    vailá - 27.Nov.2026 v0.4.19 (Python 3.12.16)
                                              o
                                 _,  o |\  _,/
                           |  |_/ |  | |/ / |
@@ -411,7 +411,7 @@ B5_r6_c4 - Soccer Tools (joker: Field KPs AI, Soccer-Field Calib,
 B5_r6_c5 - Deadlift
 
 B6_r7_c1 - vailá          B6_r7_c2 - vailá           B6_r7_c3 - Treadmill LC
-B6_r7_c4 - vailá          B6_r7_c5 - vailá
+B6_r7_c4 - Anthropometry  B6_r7_c5 - vailá
 
 ============================== Tools Available (Frame C) ===================
 -> C_A: Data Files
@@ -478,7 +478,7 @@ class Vaila(tk.Tk):
 
         """
         super().__init__(className="vaila")
-        self.title("vailá - 25.Nov.2026 v0.4.19 (Python 3.12.16)")
+        self.title("vailá - 27.Nov.2026 v0.4.19 (Python 3.12.16)")
         self._main_canvas: tk.Canvas | None = None
         self._scrollable_frame: tk.Frame | None = None
         self._canvas_window_id: int | None = None
@@ -913,7 +913,8 @@ class Vaila(tk.Tk):
             - Deadlift
             B6_r7:
             - Treadmill LC (col 3)
-            - vailá (×4 placeholders)
+            - Anthropometry (col 4: 3-4 photos -> measurements + body composition)
+            - vailá (×3 placeholders)
         """
         # B - Multimodal Analysis FRAME
         analysis_frame = tk.LabelFrame(
@@ -1268,9 +1269,9 @@ class Vaila(tk.Tk):
         )
         vaila_b6_r7_c4 = tk.Button(
             row7_frame,
-            text="vailá",
+            text="Anthropometry",
             width=button_width,
-            command=self.show_vaila_message,
+            command=self.anthropometry_photos,
         )
         vaila_b6_r7_c5 = tk.Button(
             row7_frame,
@@ -2386,6 +2387,23 @@ class Vaila(tk.Tk):
     def treadmill_lc(self):
         """Run load-cell treadmill GRF processing with step-based TOML workflow."""
         run_vaila_module("vaila.treadmill_lc", "vaila/treadmill_lc.py")
+
+    # B6_r7_c4
+    def anthropometry_photos(self):
+        """Anthropometry + body composition from frontal/lateral/posterior photos."""
+        print("\n" + "=" * 60)
+        print("Launching: vaila.anthropometry_photos")
+        print(">> Equivalent launch CLI: uv run --no-sync vaila/anthropometry_photos.py")
+        print("Features: 3-4 photos (frontal, lateral L/R, posterior) + height/mass/age/sex ->")
+        print("          girths, breadths, depths, lengths (YOLO26 seg/pose/depth + optional")
+        print("          SAM 3D Body mesh) and body fat % / fat mass / fat-free mass with CI.")
+        print("Runtime: GPU recommended; YOLO26 weights download on first use.")
+        print("=" * 60 + "\n")
+        run_vaila_module(
+            "vaila.anthropometry_photos",
+            "vaila/anthropometry_photos.py",
+            extra_py_flags=("-u",),
+        )
 
     # B_r2_c4
     def gnss_analysis(self):
