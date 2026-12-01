@@ -6,7 +6,7 @@
 - **File:** `vaila\resize_video.py`
 - **Lines:** 1390+
 - **Size:** updated with CLI and batch workflow
-- **Version:** 0.4.5
+- **Version:** 0.4.19
 - **Author:** -------
 - **GUI Interface:** ✅ Yes
 
@@ -24,9 +24,9 @@ This script provides tools for improving pose detection in videos:
 
 Version:
 --------
-0.4.0
+0.4.19
 Create: 27 April 2025
-update: 14 September 2026
+update: 01 December 2026
 
 Author:
 -------
@@ -54,6 +54,7 @@ Dependencies:
 - `convert_coordinates_by_format`
 - `convert_mediapipe_coordinates`
 - `validate_scale_factor`
+- `load_crop_metadata`
 - `iter_video_files`
 - `format_resize_cli_command`
 - `run_resize_cli`
@@ -94,7 +95,10 @@ without creating a second Tk root. **Full Resize** processes every video in the
 selected input directory. **Crop and Resize** selects one reference video and asks
 whether the same ROI should be applied to all videos. **Batch Crop (same ROI)**
 always applies the selected ROI to every supported video in the input directory.
-Processing runs in a worker and progress is displayed in the GUI.
+**Load Crop JSON** reloads a saved `modelo.json` / `*_metadata.json` crop and
+applies that ROI (and scale) to every video in the input directory — if Input is
+unset, it defaults to the JSON's parent folder. Processing runs in a worker and
+progress is displayed in the GUI.
 
 ## CLI workflow
 
@@ -110,12 +114,19 @@ python -m vaila.resize_video --input ./videos --output ./resized --scale 2
 python -m vaila.resize_video --input ./videos --output ./cropped \
   --scale 1 --roi 120 40 640 480
 
+# Re-apply a saved crop metadata JSON (ROI + default scale from the file)
+python -m vaila.resize_video --input ./videos --output ./cropped \
+  --metadata ./videos/modelo.json
+
 # Include nested directories
 python -m vaila.resize_video -i ./videos -o ./resized --scale 2 --recursive
 ```
 
-**Version:** 0.4.0
-**Updated:** 24 September 2026
+`--metadata` and `--roi` are mutually exclusive. An explicit `--scale` overrides
+the `scale_factor` stored in the JSON.
+
+**Version:** 0.4.19
+**Updated:** 01 December 2026
 
 
 

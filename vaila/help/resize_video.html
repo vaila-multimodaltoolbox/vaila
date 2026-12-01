@@ -40,8 +40,8 @@
             <p><strong>File:</strong> vaila\resize_video.py</p>
             <p><strong>Lines:</strong> 1390+</p>
             <p><strong>Size:</strong> updated with CLI and batch workflow</p>
-            <p><strong>Version:</strong> 0.4.5</p>
-            <p><strong>Updated:</strong> 24 September 2026</p>
+            <p><strong>Version:</strong> 0.4.19</p>
+            <p><strong>Updated:</strong> 01 December 2026</p>
             <p><strong>Author:</strong> -------</p>
             <p><strong>GUI Interface:</strong> ✅ Yes</p>
         </div>
@@ -54,17 +54,23 @@
         source dimensions before encoding; output dimensions are rounded up to even
         pixels for codec compatibility. Scale factor <code>1</code> is valid for a
         crop-only output, and the metadata JSON records the exact crop.</p>
-        <p>The resizer is opened as a modal child of the main vailá window, keeping it
+        <p>The resizer is opened as a modal child of the main <i>vailá</i> window, keeping it
         in front without creating a second Tk root. <strong>Batch Crop (same ROI)</strong>
-        applies one selected region to every supported video in the input directory.</p>
+        applies one selected region to every supported video in the input directory.
+        <strong>Load Crop JSON</strong> reloads a saved <code>modelo.json</code> /
+        <code>*_metadata.json</code> and applies that ROI and scale to every video in
+        the input directory (defaults Input to the JSON parent folder when unset).</p>
 
         <h2>CLI workflow</h2>
         <p>The command line works without a display. A file processes one video; a
         directory processes all <code>.mp4</code>, <code>.avi</code>, <code>.mov</code>
         and <code>.mkv</code> files. It returns code 1 when no videos are found or an
-        item fails.</p>
+        item fails. <code>--metadata</code> and <code>--roi</code> are mutually
+        exclusive; an explicit <code>--scale</code> overrides the JSON
+        <code>scale_factor</code>.</p>
         <pre>python -m vaila.resize_video --input ./videos --output ./resized --scale 2
 python -m vaila.resize_video --input ./videos --output ./cropped --scale 1 --roi 120 40 640 480
+python -m vaila.resize_video --input ./videos --output ./cropped --metadata ./videos/modelo.json
 python -m vaila.resize_video -i ./videos -o ./resized --scale 2 --recursive</pre>
 
         <div class="docstring">
@@ -81,9 +87,9 @@ This script provides tools for improving pose detection in videos:
 
 Version:
 --------
-0.4.0
+0.4.19
 Create: 27 April 2025
-update: 14 September 2026
+update: 01 December 2026
 
 Author:
 -------
@@ -105,11 +111,11 @@ Dependencies:
         <div class="functions">
             <h3>🔧 Main Functions</h3>
             <p><strong>Total functions found:</strong> 22+</p>
-            <ul><li><code>get_video_info</code></li><li><code>resize_with_opencv</code></li><li><code>convert_coordinates</code></li><li><code>convert_coordinates_by_format</code></li><li><code>convert_mediapipe_coordinates</code></li><li><code>validate_scale_factor</code></li><li><code>iter_video_files</code></li><li><code>format_resize_cli_command</code></li><li><code>run_resize_cli</code></li><li><code>batch_resize_videos</code></li><li><code>run_resize_video</code></li><li><code>main</code></li><li><code>select_roi</code></li><li><code>select_input_dir</code></li><li><code>select_output_dir</code></li><li><code>revert_coordinates_gui</code></li><li><code>crop_and_resize_single</code></li><li><code>start_batch_processing</code></li><li><code>mouse_callback</code></li><li><code>set_format_and_highlight</code></li><li><code>update_progress</code></li><li><code>select_metadata_file</code></li><li><code>select_pixel_csv_file</code></li><li><code>select_output_csv_file</code></li></ul>
+            <ul><li><code>get_video_info</code></li><li><code>resize_with_opencv</code></li><li><code>convert_coordinates</code></li><li><code>convert_coordinates_by_format</code></li><li><code>convert_mediapipe_coordinates</code></li><li><code>validate_scale_factor</code></li><li><code>load_crop_metadata</code></li><li><code>iter_video_files</code></li><li><code>format_resize_cli_command</code></li><li><code>run_resize_cli</code></li><li><code>batch_resize_videos</code></li><li><code>run_resize_video</code></li><li><code>main</code></li><li><code>select_roi</code></li><li><code>select_input_dir</code></li><li><code>select_output_dir</code></li><li><code>revert_coordinates_gui</code></li><li><code>crop_and_resize_single</code></li><li><code>start_batch_processing</code></li><li><code>mouse_callback</code></li><li><code>set_format_and_highlight</code></li><li><code>update_progress</code></li><li><code>select_metadata_file</code></li><li><code>select_pixel_csv_file</code></li><li><code>select_output_csv_file</code></li></ul>
         </div>
 
         <div class="footer">
-            <p>📅 Updated: 14/09/2026</p>
+            <p>📅 Updated: 01/12/2026</p>
             <p>🔗 Part of vailá - Multimodal Toolbox</p>
             <p>🌐 <a href="https://github.com/vaila-multimodaltoolbox/vaila">GitHub Repository</a></p>
         </div>

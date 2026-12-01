@@ -2,7 +2,7 @@
 
 **App version (GUI/CLI banner):** 0.4.19 (see `vaila.py`). **Package version:** 0.4.19 (`[project].version` in `pyproject.toml`). **Python:** 3.12.x (pinned in-repo for `uv`).
 
-**Last updated:** 2026-11-25
+**Last updated:** 2026-12-01
 
 <p align="center">
   <img src="docs/images/vaila.png" alt="vailá Logo" width="300"/>
@@ -206,6 +206,26 @@ cd path\to\vaila
 > `pyproject.toml` with GitHub's `main` and show the one-line install command.
 
 ## What's new
+
+**Anthropometry from photos** (Frame B, row 7, button **Anthropometry**; `vaila/anthropometry_photos.py`,
+GUI and CLI). Three or four photos of a standing person (frontal, lateral left and/or right,
+posterior) plus height, mass, age and sex give girths (neck, chest, three waists, hip, thigh, calf,
+arm, forearm, wrist), breadths, depths, segment lengths, body volume and a body-fat estimate (%BF,
+fat mass, fat-free mass, BMI, ABSI, BRI) with a 95 % interval. YOLO26-seg/pose give the silhouette
+and keypoints, YOLO26 Depth the view rotation and a stature cross-check, and SAM 3D Body (optional,
+`fifa` extra) a body mesh fused over the photos and cut by planes (arXiv:2112.11992), each girth
+corrected to the silhouette width and depth. Body fat uses versioned, cited equations (Navy/DoD,
+RFM, Lean 1996; BMI-based Deurenberg as fallback). Every photo goes through a quality check
+(framing, posture, arms, rotation) and every value carries an uncertainty, a confidence and flags;
+`--reference` compares the results with tape measures. Each run also writes a plain-language
+teaching report in Portuguese and English (reference ranges with the uncertainty drawn on them,
+every measure and equation explained, tips for the next capture) and an interactive offline 3D
+mannequin with the numbered tape paths (`--rebuild-report DIR` rebuilds them). The mannequin is
+the subject's own: stretched to the measured girths and painted with the photos (a fit to the
+silhouettes is kept only if it does not swell the body, so loose clothing is rejected); clicking a
+body part shows a DEXA-style regional analysis (arms, legs, trunk, head, android, gynoid) whose
+fat split is a model built on NHANES 2011-2018 DXA data. Not a clinical
+diagnosis — see `vaila/help/anthropometry_photos.html` for the capture protocol and the limits.
 
 **Dependencies.** The GUI library is now **pygame-ce** (`pygame-ce` 2.5.8, the maintained fork; the
 module is still `import pygame`), so the `pkg_resources` deprecation warning at startup is gone and
@@ -423,7 +443,7 @@ Com _vailá_, você é convidado a explorar, experimentar e criar sem restriçõ
 _vailá_ provides a comprehensive multimodal analysis framework organized into three main sections (Frames A, B, and C) that handle different aspects of biomechanical data processing:
 
 ```bash
-vailá - 25.Nov.2026 v0.4.19 (Python 3.12.16)
+vailá - 27.Nov.2026 v0.4.19 (Python 3.12.16)
                                              o
                                 _,  o |\  _,/
                           |  |_/ |  | |/ / |
@@ -476,7 +496,7 @@ B5_r6_c4 - Soccer Tools (coringa: Field KPs AI, Soccer-Field Calib,
 B5_r6_c5 - Deadlift
 
 B6_r7_c1 - vailá          B6_r7_c2 - vailá           B6_r7_c3 - Treadmill LC
-B6_r7_c4 - vailá          B6_r7_c5 - vailá
+B6_r7_c4 - Anthropometry  B6_r7_c5 - vailá
 
 ============================== Tools Available (Frame C) ===================
 -> C_A: Data Files

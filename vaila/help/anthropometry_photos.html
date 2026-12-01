@@ -1,0 +1,453 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>vailá - anthropometry_photos</title>
+    <style>
+        body { font-family: Arial, sans-serif; margin: 40px; line-height: 1.6; background: #f8f9fa; color: #212529; }
+        .container { max-width: 860px; margin: 0 auto; background: #fff; padding: 32px; border-radius: 8px; box-shadow: 0 1px 4px rgba(0,0,0,0.08); }
+        h1 { color: #212529; border-bottom: 2px solid #333; padding-bottom: 10px; }
+        h2 { color: #212529; margin-top: 28px; }
+        h3 { color: #212529; margin-top: 18px; }
+        .module-info { background: #e9ecef; padding: 14px 18px; border-radius: 6px; margin: 20px 0; }
+        .module-info p { margin: 6px 0; }
+        table { border-collapse: collapse; width: 100%; margin: 12px 0; font-size: 0.95em; }
+        th, td { border: 1px solid #dee2e6; padding: 10px 12px; text-align: left; }
+        th { background: #e9ecef; }
+        code { background: #e9ecef; padding: 2px 6px; border-radius: 4px; }
+        pre { background: #f1f3f5; padding: 14px; border-radius: 6px; overflow-x: auto; }
+        pre code { background: none; padding: 0; }
+        ul { margin: 10px 0; padding-left: 24px; }
+        .note { background: #fff3cd; border-left: 4px solid #ffc107; padding: 12px 16px; margin: 16px 0; border-radius: 4px; }
+        .footer { margin-top: 36px; padding-top: 20px; border-top: 1px solid #dee2e6; color: #495057; font-size: 0.9em; }
+        .footer a { color: #0d6efd; }
+    </style>
+</head>
+<body>
+    <div class="container">
+<h1><i>vailá</i> - anthropometry_photos</h1>
+<h2 id="module-information">Module information</h2>
+<table>
+<thead>
+<tr><th>Field</th><th>Value</th></tr>
+</thead>
+<tbody>
+<tr><td><strong>Category</strong></td><td>Analysis / Anthropometry</td></tr>
+<tr><td><strong>File</strong></td><td><code>vaila/anthropometry_photos.py</code> (+ <code>anthropo_views.py</code>, <code>anthropo_mesh.py</code>, <code>anthropo_geometry.py</code>, <code>body_composition.py</code>, <code>body_regions.py</code>, <code>anthropometry_report.py</code>)</td></tr>
+<tr><td><strong>Version</strong></td><td>0.4.19</td></tr>
+<tr><td><strong>Updated</strong></td><td>28 November 2026</td></tr>
+<tr><td><strong>Author</strong></td><td>Paulo Santiago</td></tr>
+<tr><td><strong>GUI</strong></td><td>Yes — Frame B → row 7 → <strong>Anthropometry</strong></td></tr>
+<tr><td><strong>CLI</strong></td><td>Yes</td></tr>
+<tr><td><strong>Runtime</strong></td><td>GPU recommended (about 20 s for four photos on an RTX 4090, mesh included); YOLO26 weights download on first use</td></tr>
+</tbody>
+</table>
+<h2 id="what-it-does">What it does</h2>
+<p>This module estimates body measurements and body composition from three or four photos of a standing person.</p>
+<p><i>vailá</i> takes the photos (<strong>frontal</strong>, <strong>lateral</strong> left and/or right, <strong>posterior</strong>) and the person's <strong>height, mass, age and sex</strong>.</p>
+<p>You get:</p>
+<ul>
+<li><strong>Girths</strong>: neck, chest, waist (three definitions: narrowest/ISAK, rib–iliac midpoint/WHO, iliac crest/navel), hip, mid-thigh, calf, relaxed arm, forearm and wrist (left and right).
+</li>
+<li><strong>Breadths and depths</strong>: bideltoid, biacromial, chest, waist and hip.
+</li>
+<li><strong>Lengths</strong> (joint centres): upper arm, forearm, thigh, shank, trunk, hip height, crotch height and an arm-span estimate.
+</li>
+<li><strong>Body volume and surface area</strong> of the fitted 3D mesh.
+</li>
+<li><strong>Body composition</strong>: body fat (%), fat mass and fat-free mass (kg) with a 95 % interval, BMI, waist/hip, waist/height, ABSI, BRI and conicity index.
+</li>
+<li>A <strong>quality report</strong> for every photo, and with <code>--reference</code> a **comparison with tape measures and with a lab body composition** (BIA, DXA): subject data, % fat, masses, every equation, body volume (see <a href="#external-reference-tape-bia-dxa">External reference</a>).
+</li>
+<li>A <strong>teaching report</strong> in Portuguese (<code>relatorio_pt.html</code>) and English (<code>report_en.html</code>), and an <strong>interactive 3D mannequin of the subject</strong> (<code>body_3d.html</code>), painted with the photos, stretched to the measured girths, with every tape path drawn on the body (see <a href="#teaching-report-and-3d-mannequin">Teaching report and 3D mannequin</a>).
+</li>
+<li>A <strong>DEXA-style regional analysis</strong>: fat and lean mass of the arms, legs, trunk, head, android and gynoid regions, with Hologic-report indices and NHANES percentiles. It is a model, not a scan (see <a href="#dexa-style-regions-model">DEXA-style regions</a>).
+</li></ul>
+<p>Every value carries an <strong>uncertainty</strong> (± cm), a <strong>confidence</strong> (high / medium / low) and <strong>flags</strong> that say what lowered it.</p>
+<div class="note">These are estimates for research, teaching and screening. They are <strong>not a clinical diagnosis</strong> and do not replace DXA, hydrostatic weighing, ADP or a trained anthropometrist.</div>
+<h2 id="capture-protocol">Capture protocol</h2>
+<p>The numbers are only as good as the photos. Follow this protocol:</p>
+<table>
+<thead>
+<tr><th>Item</th><th>Do</th></tr>
+</thead>
+<tbody>
+<tr><td>Clothing</td><td>Form-fitting (swimsuit, compression shorts and top). Loose shorts and shirts inflate hip, thigh and waist.</td></tr>
+<tr><td>Hair, shoes</td><td>Barefoot; hair tied or under a swim cap.</td></tr>
+<tr><td>Posture</td><td>Upright, knees straight, both feet on the floor, feet hip-width apart, eyes forward.</td></tr>
+<tr><td>Arms</td><td><strong>Away from the trunk, 30–45°</strong> (A-pose) in the frontal and posterior photos; along the body in the lateral photos.</td></tr>
+<tr><td>Camera</td><td>On a tripod, at navel height, 2.5–4 m away, <strong>portrait</strong>, the whole body inside the frame with room above the head and <strong>below the feet</strong>.</td></tr>
+<tr><td>Views</td><td>Turn in <strong>90° steps</strong> on floor marks: frontal (facing the camera), lateral left (left side toward the camera), lateral right, posterior (back to the camera). Same camera, same place.</td></tr>
+<tr><td>Background</td><td>Plain and uncluttered; no other people, posters or screens showing people.</td></tr>
+<tr><td>Light</td><td>Even light, no strong back-light; the photo must be sharp.</td></tr>
+</tbody>
+</table>
+<p>File names tell the module which view each photo is: <code>frontal</code>, <code>lateral_left</code>, <code>lateral_right</code>, <code>posterior</code> (also <code>front</code>, <code>left</code>, <code>right</code>, <code>back</code>, and in Portuguese <code>frente</code>, <code>lado_esq</code>, <code>lado_dir</code>, <code>costas</code>, with any prefix such as <code>P01_frente.jpg</code>).</p>
+<h2 id="quick-start">Quick start</h2>
+<p><strong>GUI.</strong> Frame B → <strong>Anthropometry</strong> → <em>Load folder…</em> (or pick each photo) → fill in ID, sex, age, mass and height → <strong>Run</strong>. A progress bar shows the eight steps; at the end a window shows the measurements, the body composition and the quality checks, with buttons to open the output folder and the JSON. The terminal prints the equivalent CLI command.</p>
+<p><strong>CLI.</strong></p>
+<pre><code>uv run --no-sync vaila/anthropometry_photos.py --input-dir DIR \
+    --height-cm 178 --mass-kg 72 --age 24 --sex male --subject-id P01
+
+# Separate files, no 3D mesh:
+uv run --no-sync vaila/anthropometry_photos.py --frontal F.png --lateral-left L.png \
+    --posterior P.png --height-cm 178 --mass-kg 72 --age 24 --sex male --mesh none
+
+# Subject data, tape measures and a lab composition (BIA/DXA) from one file:
+uv run --no-sync vaila/anthropometry_photos.py --write-reference-template DIR/reference.toml
+uv run --no-sync vaila/anthropometry_photos.py --input-dir DIR --reference DIR/reference.toml
+
+# Check the inputs without running anything:
+uv run --no-sync vaila/anthropometry_photos.py --input-dir DIR --reference DIR/reference.toml --dry-run</code></pre>
+<p>The frontal photo and at least one lateral photo are required; the posterior photo is optional but recommended (a second width at every level).</p>
+<h2 id="how-it-works">How it works</h2>
+<ol>
+<li><strong>Models.</strong> YOLO26-seg (<code>yolo26x-seg.pt</code>), YOLO26-pose (<code>yolo26x-pose.pt</code>) and YOLO26 Depth (<code>yolo26l-depth.pt</code>, 768 px) from Ultralytics.
+</li>
+<li><strong>Silhouette and keypoints.</strong> The largest, most central person is the subject. Its YOLO mask is refined with GrabCut (reverted if the area changes by more than 15 %). COCO-17 keypoints come from YOLO26-pose.
+</li>
+<li><strong>Depth.</strong> The metric depth map is cleaned inside the person (edge erosion, 0.3–15 m, 3 MAD). Monocular depth is 8–9 % off on benchmarks (about ±25 cm at 3 m), so it is <strong>not</strong> used for widths. It gives the body rotation of the frontal and posterior photos, an independent stature estimate (depth × pixel height / focal length) and a point cloud per photo.
+</li>
+<li><strong>Quality control.</strong> See the table below. A failed frontal photo stops the run (unless <code>--force</code>); a failed lateral or posterior photo is left out.
+</li>
+<li><strong>3D mesh (optional).</strong> SAM 3D Body (Meta, DINOv3 backbone) fits the MHR body model to every photo, prompted with the YOLO box and mask. Each fit is checked: the projected mesh must overlap the silhouette (IoU ≥ 0.65), and its body yaw must be within 25° of the expected view (0°, −90°, +90°, 180°). The shape (45) and skeleton-scale (28) parameters of the good fits are averaged, weighted by IoU × cos(yaw error). From them:
+<ul>
+<li>the <strong>neutral pose</strong> (an A-pose with the arms away from the trunk) is the mesh that is cut;
+</li>
+<li>the <strong>standing pose</strong> of the frontal photo gives the native stature, and the whole body is scaled by <code>height_cm / native stature</code> (the scale idea of <code>3D_Anthropometric_Measurement</code>, reimplemented; none of its code is used);
+</li>
+<li>the pose of every photo gives its keypoint heights, and a robust line through <em>image row ↔ height</em> gives the pixel scale of that photo. Hair, shoes and feet cut by the frame do not enter it.
+</li></ul>
+</li>
+<li><strong>Measurements.</strong> Girths follow arXiv:2112.11992. The mesh is cut by a <strong>horizontal plane</strong> (trunk) or by a <strong>plane normal to the segment</strong> (neck axis, arm, forearm, wrist, thigh, calf), and the girth is the perimeter of the convex hull of the section: a tape bridges concavities. Arm loops are left out of trunk sections. Each mesh section is then <strong>stretched axis by axis</strong> to the silhouette: its width to the frontal/posterior silhouette width, its depth to the lateral silhouette depth. The stretch is limited to 0.85–1.15. The final value is the inverse-variance mean of the mesh value and the stretched value.
+<ul>
+<li>A width is not used when an arm touches the trunk on that row, or when wide shorts join the legs.
+</li>
+<li>Without the mesh, girths come from a superellipse through the silhouette width and depth. Its exponent is fitted to the depth relief, which cancels the depth scale; if the relief says nothing, a prior is used. Confidence is lower.
+</li></ul>
+</li>
+<li><strong>Body composition.</strong> See below.
+</li>
+<li><strong>Report.</strong>
+</li></ol>
+<p>Trunk levels are fractions <em>t</em> between the shoulder-joint line (<em>t</em> = 0) and the hip-joint line (<em>t</em> = 1). The joint centres stand in for the bony landmarks:</p>
+<table>
+<thead>
+<tr><th>Measurement</th><th>Level</th></tr>
+</thead>
+<tbody>
+<tr><td>Chest</td><td><em>t</em> = 0.27 (mesosternale proxy)</td></tr>
+<tr><td>Waist, narrowest (ISAK)</td><td>minimum trunk girth for <em>t</em> in 0.45–0.85</td></tr>
+<tr><td>Waist, WHO</td><td><em>t</em> = 0.70 (midpoint lowest rib – iliac crest proxy)</td></tr>
+<tr><td>Waist, iliac crest / navel</td><td><em>t</em> = 0.80 (NHANES, Navy abdomen)</td></tr>
+<tr><td>Hip</td><td>maximum girth for <em>t</em> in 0.95–1.30 (buttocks)</td></tr>
+<tr><td>Neck</td><td>35 % of the way from the neck point to the ears, normal to that axis</td></tr>
+<tr><td>Mid-thigh, relaxed arm</td><td>midpoint of hip–knee, shoulder–elbow, normal to the segment</td></tr>
+<tr><td>Calf, forearm</td><td>maximum along the segment (15–55 % below the knee, 10–45 % below the elbow)</td></tr>
+<tr><td>Wrist</td><td>92 % of elbow–wrist (mesh only, confidence capped at low)</td></tr>
+</tbody>
+</table>
+<p><strong>Uncertainty</strong> combines four sources:</p>
+<ul>
+<li>the mask edge (2 px on each side);
+</li>
+<li>the scale fit;
+</li>
+<li>the difference between views (frontal × posterior widths, left × right depths);
+</li>
+<li>for the mesh, the spread of the measurement over the per-photo meshes (at least 1.5 %).
+</li></ul>
+<p>Confidence is <strong>high</strong> for CV ≤ 2 %, <strong>medium</strong> for CV ≤ 5 % and <strong>low</strong> above that, one step lower with a serious flag.</p>
+<h2 id="body-composition">Body composition</h2>
+<p><code>vaila/body_composition.py</code>, equation set <strong><code>vaila-bodycomp-2026.11.1</code></strong>. The set is written in every report.</p>
+<table>
+<thead>
+<tr><th>Equation</th><th>Inputs</th><th>SEE (%BF)</th><th>Reference</th></tr>
+</thead>
+<tbody>
+<tr><td>Navy / DoD circumference (<code>navy_dod_hodgdon_beckett_1984</code>)</td><td>men: waist at navel (iliac level) and neck; women: narrowest waist, hip and neck; height</td><td>3.52 men; 3.72 women</td><td>Hodgdon &amp; Beckett 1984 (NHRC 84-11, 84-29); DoDI 1308.3</td></tr>
+<tr><td>Relative Fat Mass (<code>rfm_woolcott_bergman_2018</code>)</td><td>height, waist (iliac)</td><td>4.5 (assumed)</td><td>Woolcott &amp; Bergman 2018, <em>Sci Rep</em> 8:10980, doi:10.1038/s41598-018-29362-1</td></tr>
+<tr><td>Waist + age (<code>lean_han_deurenberg_1996</code>)</td><td>waist (WHO), age</td><td>4.5 (assumed)</td><td>Lean, Han &amp; Deurenberg 1996, <em>Am J Clin Nutr</em> 63:4-14</td></tr>
+<tr><td>BMI + age + sex (<code>deurenberg_1991_bmi</code>)</td><td>BMI, age, sex</td><td>4.1</td><td>Deurenberg et al. 1991, <em>Br J Nutr</em> 65:105-114. <strong>Fallback only.</strong></td></tr>
+<tr><td>Mesh volume → density → Siri (<code>volume_siri_experimental</code>)</td><td>mesh volume, mass, residual volume</td><td>8 (assumed)</td><td>Siri 1961; residual volume as in Goldman &amp; Becklake 1959 (secondary citation). <strong>Experimental</strong>: added to the ensemble only with <code>--include-volume</code>.</td></tr>
+</tbody>
+</table>
+<p>"Assumed" means the SEE was not stated in the sources checked, so a conservative value is used.</p>
+<ul>
+<li><strong>Ensemble.</strong> It uses the circumference equations whose inputs are valid and not low-confidence. The mean is inverse-variance weighted; each variance is SEE² plus the measurement error propagated by Monte Carlo (2000 draws, fixed seed). The SD is the weighted mean variance plus the spread between equations: the equations share their inputs, so their errors do not average out. The 95 % interval is ±1.96 SD.
+</li>
+<li><strong>Fat mass and fat-free mass.</strong> Fat mass = mass × %BF / 100; fat-free mass = mass − fat mass.
+</li>
+<li><strong>Fallback.</strong> When no circumference equation is valid, the ensemble is the BMI equation alone, flagged <code>bmi_only</code> with low confidence: it says nothing the photos measured.
+</li>
+<li><strong>Confidence.</strong> High if SD ≤ 4.0 points and the quality control passed; medium if SD ≤ 5.5; low otherwise.
+</li>
+<li><strong>Population warnings.</strong> Outside the age range an equation was built on, a warning is written.
+</li></ul>
+<h2 id="quality-checks">Quality checks</h2>
+<table>
+<thead>
+<tr><th>Check</th><th>Fails / warns when</th></tr>
+</thead>
+<tbody>
+<tr><td><code>single_person</code></td><td>no person (fail); another person ≥ 25 % of the subject's area (warn)</td></tr>
+<tr><td><code>full_body_visible</code></td><td>head or side cut by the frame (fail); feet touch the bottom edge (warn: the floor in that photo is uncertain) or are cut (fail)</td></tr>
+<tr><td><code>person_scale</code></td><td>person &lt; 50 % of the image height (warn), &lt; 30 % (fail)</td></tr>
+<tr><td><code>sharpness</code></td><td>variance of the Laplacian &lt; 40 (warn)</td></tr>
+<tr><td><code>keypoint_confidence</code></td><td>shoulders / hips not found (fail)</td></tr>
+<tr><td><code>knee_extension</code></td><td>a knee bent more than 15° (warn)</td></tr>
+<tr><td><code>feet_planted</code></td><td>one foot lifted (warn)</td></tr>
+<tr><td><code>arms_separation</code></td><td>arms touch the trunk on more than 30 % of the trunk rows (warn)</td></tr>
+<tr><td><code>view_yaw</code></td><td>body rotated &gt; 10° from the expected view (warn), &gt; 25° (fail); from the 3D fit, else from the depth (frontal / posterior) or the shoulder overlap (lateral)</td></tr>
+<tr><td><code>mesh_fit_iou</code></td><td>3D mesh vs silhouette IoU &lt; 0.75 (warn), &lt; 0.65 (fail, view left out of the fusion)</td></tr>
+<tr><td><code>depth_stature_consistency</code></td><td>stature implied by the depth map differs from the height by &gt; 15 % (warn, informative: the depth scale or the focal length is off)</td></tr>
+</tbody>
+</table>
+<h2 id="options">Options</h2>
+<table>
+<thead>
+<tr><th>Option</th><th>Meaning</th></tr>
+</thead>
+<tbody>
+<tr><td><code>--input-dir</code>, <code>--frontal</code>, <code>--lateral-left</code>, <code>--lateral-right</code>, <code>--posterior</code></td><td>photos</td></tr>
+<tr><td><code>--height-cm</code>, <code>--mass-kg</code>, <code>--age</code>, <code>--sex male/female</code>, <code>--subject-id</code></td><td>subject</td></tr>
+<tr><td><code>--depth-model</code></td><td><code>yolo26{n,s,m,l,x}-depth.pt</code> or a calibrated checkpoint (default <code>yolo26l-depth.pt</code>)</td></tr>
+<tr><td><code>--seg-model</code>, <code>--pose-model</code>, <code>--imgsz</code>, <code>--device</code></td><td>other models, depth input size (768), <code>auto</code> / <code>cpu</code> / <code>0</code></td></tr>
+<tr><td><code>--mesh auto/sam3d/none</code></td><td>3D mesh: if installed / required / off</td></tr>
+<tr><td><code>--mask-refine grabcut/none</code></td><td>silhouette edge refinement</td></tr>
+<tr><td><code>--depth-calib-yaml</code></td><td>Ultralytics depth calibration dataset; runs <code>model.calibrate()</code> and saves <code>depth_calibrated.pt</code></td></tr>
+<tr><td><code>--subject-distance-m</code></td><td>measured camera-to-subject distance; rescales the depth maps</td></tr>
+<tr><td><code>--focal-px</code>, <code>--fov-deg</code></td><td>camera focal length (else the image diagonal is assumed); also passed to SAM 3D Body</td></tr>
+<tr><td><code>--scale-reference VIEW:x1,y1,x2,y2,cm</code></td><td>a known length in the person's plane; the report gives the scale error against it</td></tr>
+<tr><td><code>--reference reference.toml</code></td><td>subject data, tape measures and lab composition (BIA/DXA); writes <code>validation.csv</code> (tape) and <code>reference_comparison.csv</code> (composition)</td></tr>
+<tr><td><code>--no-reference-anchor</code></td><td>DEXA-style regions from the photo estimate even when the reference has a measured % fat</td></tr>
+<tr><td><code>--include-volume</code></td><td>add the experimental volume method to the ensemble</td></tr>
+<tr><td><code>--config run_config.toml</code></td><td>repeat a previous run (command-line options override it)</td></tr>
+<tr><td><code>--write-config-template</code>, <code>--write-reference-template</code></td><td>write the templates</td></tr>
+<tr><td><code>--no-refine-shape</code></td><td>keep SAM 3D Body's shape; skip the fit to the four silhouettes</td></tr>
+<tr><td><code>--rebuild-report DIR</code></td><td>rebuild the reports, the 3D mannequin and the renders of an existing run folder (no network runs)</td></tr>
+<tr><td><code>--output-dir</code>, <code>--no-point-clouds</code>, <code>--force</code>, <code>--dry-run</code></td><td>output and run control</td></tr>
+</tbody>
+</table>
+<p>SAM 3D Body needs the <code>fifa</code> extra and the gated weights: <code>bash bin/setup_fifa_sam3d.sh</code>.</p>
+<h2 id="outputs">Outputs</h2>
+<p><code>processed_anthropometry_YYYYMMDD_HHMMSS/</code> next to the photos (or in <code>--output-dir</code>):</p>
+<table>
+<thead>
+<tr><th>File</th><th>Content</th></tr>
+</thead>
+<tbody>
+<tr><td><code>anthropometry_result.json</code></td><td>everything, schema <code>vaila.anthropometry_photos/1.0</code></td></tr>
+<tr><td><code>measurements.csv</code></td><td>id, labels (EN/PT), value, unit, uncertainty, confidence, method, mesh and silhouette values, flags</td></tr>
+<tr><td><code>body_composition.csv</code></td><td>every equation, the ensemble, fat and fat-free mass, indices</td></tr>
+<tr><td><code>quality_report.csv</code></td><td>every check of every photo, with messages in English and Portuguese</td></tr>
+<tr><td><code>validation.csv</code></td><td>with <code>--reference</code> and tape measures: estimate, tape value, error, error %, within the 95 % uncertainty</td></tr>
+<tr><td><code>reference_comparison.csv</code></td><td>with <code>--reference</code> and a <code>[composition]</code>: subject data entered vs reference, BMI / % fat / fat and fat-free mass / FMI / FFMI, every equation with the waist that would match, body volume vs expected, internal checks of the reference</td></tr>
+<tr><td><code>views/&lt;view&gt;_overlay.jpg</code></td><td>silhouette, keypoints and the measured rows</td></tr>
+<tr><td><code>views/&lt;view&gt;_depth.png</code>, <code>_mask.png</code>, <code>_points.ply</code></td><td>YOLO26 depth, silhouette, point cloud (camera frame, metres)</td></tr>
+<tr><td><code>mesh/fused_neutral.obj</code>, <code>fused_standing.obj</code></td><td>fused MHR body in centimetres (neutral and standing pose)</td></tr>
+<tr><td><code>mesh/&lt;view&gt;_fit_overlay.jpg</code>, <code>mhr_params.json</code></td><td>3D fit (green) over the silhouette (red); fused parameters and weights</td></tr>
+<tr><td><code>summary.png</code>, <code>run_config.toml</code>, <code>README.txt</code></td><td>one-page figure, exact settings, file guide</td></tr>
+<tr><td><code>relatorio_pt.html</code>, <code>report_en.html</code></td><td>teaching report, Portuguese / English (self-contained, works offline, prints to PDF)</td></tr>
+<tr><td><code>body_3d.html</code></td><td>interactive 3D mannequin with the numbered tape paths and bars (needs the mesh)</td></tr>
+<tr><td><code>body_3d_views.png</code></td><td>front, left side, back and three-quarter renders of the mannequin, for print</td></tr>
+<tr><td><code>mesh/measurement_geometry.json</code>, <code>mesh/measurement_loops.obj</code></td><td>where every measure lies on the body (cm): tape loops, bars, joints, the body part of every vertex, the A/G levels; the OBJ opens in Blender or MeshLab</td></tr>
+<tr><td><code>mesh/subject_neutral.obj</code> (+ <code>.mtl</code>, <code>subject_texture.jpg</code>), <code>mesh/subject_standing.obj</code></td><td>the subject's own mannequin: stretched to the reported girths, with the photo texture (opens textured in Blender / MeshLab)</td></tr>
+<tr><td><code>regional_composition.csv</code></td><td>DEXA-style regions: volume, fat, lean + bone, total, % fat ± SD; indices with NHANES percentiles (model)</td></tr>
+</tbody>
+</table>
+<p>The JSON <code>scale</code> block lists the stature estimates:</p>
+<ul>
+<li>the input height;
+</li>
+<li>the native mesh stature (SAM 3D Body's own metric scale);
+</li>
+<li>the stature implied by the depth map;
+</li>
+<li>the silhouette height, hair and shoes included;
+</li>
+<li>with <code>--scale-reference</code>, the stature implied by the reference object.
+</li></ul>
+<p>Each comes with its error against the input height.</p>
+<h2 id="teaching-report-and-3d-mannequin">Teaching report and 3D mannequin</h2>
+<p>Every run ends by writing two reports and, when the 3D mesh is available, the mannequin. They are built only from the files in the output folder, so they can be rebuilt at any time without running the networks (about 2 s):</p>
+<pre><code>uv run --no-sync vaila/anthropometry_photos.py --rebuild-report path/to/processed_anthropometry_YYYYMMDD_HHMMSS</code></pre>
+<p>In the window, the results have <strong>Relatório (PT)</strong>, <strong>Report (EN)</strong> and <strong>Boneco 3D / 3D body</strong> buttons; <strong>Report from a previous run...</strong> rebuilds the report of an older folder.</p>
+<p>The report (<code>relatorio_pt.html</code>, <code>report_en.html</code>) explains the results in plain language:</p>
+<ol>
+<li><strong>Summary</strong>: BMI, body fat with its 95 % interval, fat and fat-free mass, WHO waist and waist/height, and the overall photo quality.
+</li>
+<li><strong>Reference ranges</strong>: each value on a ruler with the bands of a published reference, with the 95 % interval drawn above it:
+<ul>
+<li>BMI: WHO (2000);
+</li>
+<li>body fat: Gallagher et al. (2000), by sex and age;
+</li>
+<li>waist: WHO (2011);
+</li>
+<li>waist/height: NICE NG246 (2025);
+</li>
+<li>waist/hip: WHO (2011).
+</li></ul>
+</li>
+<li><strong>The 3D mannequin</strong>, interactive, plus four still views for print, with a box that says how it was personalised (silhouette fit accepted or rejected and why, girths it was stretched to, share of the surface seen by a photo).
+</li>
+<li><strong>Measurements</strong>: every value with its confidence, how it was taken (level, plane, method), mesh and photo values, and the flags in plain words.
+</li>
+<li><strong>Body composition</strong>: fat / fat-free split, every equation with its 95 % interval and the ensemble, what each equation uses and the population it came from.
+</li>
+<li><strong>Composition by region (DEXA style)</strong>: fat map front and back with the android / gynoid boxes, the Hologic-style table (fat, lean + bone, total, % fat, volume per region) and the report indices with their NHANES percentiles; clicking a row selects the region on the mannequin.
+</li>
+<li><strong>Indices</strong>: formula and meaning of BMI, WHR, WHtR, ABSI, BRI and conicity.
+</li>
+<li><strong>Photo quality</strong>: every check of every photo next to the overlays, and a list of what to change in the next capture.
+</li>
+<li><strong>Scale check</strong>: the stature estimates and, when the depth disagrees, the focal length that would make it agree.
+</li>
+<li>Then <strong>how the method works</strong>, <strong>limitations</strong>, <strong>glossary</strong>, <strong>references</strong> and the commands that repeat the run.
+</li></ol>
+<p>The mannequin (<code>body_3d.html</code>, also inside the report) is the subject's own body:</p>
+<ul>
+<li><strong>Personalised in three steps:</strong>
+<ol>
+<li><em>Fit to the silhouettes</em> (default on, <code>--no-refine-shape</code> to skip). The fused MHR shape (45 shape + 28 skeleton parameters) is optimised on the GPU against the four photos:
+<ul>
+<li>each photo keeps its own pose and camera;
+</li>
+<li>the rim vertices are pulled onto the silhouette contour, hair and shoes left out;
+</li>
+<li>the skeleton is anchored on the YOLO26-pose joints;
+</li>
+<li>nothing may stick out of the silhouette;
+</li>
+<li>it is used only if the mean IoU improves, no photo loses more than 0.01 and the body volume at equal stature changes by at most 5 %: loose clothing makes the fit swell the body (on the reference photos, tank top and baggy shorts, it asked for +40 % volume and was rejected, as it should be).
+</li></ul>
+</li>
+<li><em>Stretched to the measured profile.</em> Each trunk level is scaled in width and depth so the mannequin's tape equals the reported girth (silhouette-corrected). Limbs and neck are scaled radially. The numbers do not change; the mannequin now matches the tables.
+</li>
+<li><em>Painted with the photos.</em> Every texel of the MHR UV map takes the colour of the photos that see it: in front (depth buffer), inside the silhouette, facing the camera, weighted by cos²θ. Unseen areas (soles, top of the head, armpits) are filled from their surroundings.
+</li></ol>
+</li>
+<li><strong>Modes:</strong> <strong>Photo</strong> (the texture), <strong>DEXA</strong> (each region coloured by its estimated % fat, region borders and the A / G boxes), <strong>Plain</strong> (clay).
+</li>
+<li><strong>Click a body part</strong> to select its region and see volume, mass, fat ± SD, lean + bone mass, % fat and the measures inside it; Esc clears the selection.
+</li>
+<li><strong>Display:</strong>
+<ul>
+<li>it stands in the A-pose, the pose where the girths are cut;
+</li>
+<li>every girth is a band along the tape path, every length, breadth and height is a bar;
+</li>
+<li>colours give the confidence (green high, yellow medium, orange low);
+</li>
+<li>numbers match the report tables.
+</li></ul>
+</li>
+<li><strong>Controls:</strong>
+<ul>
+<li>drag to rotate, scroll or <strong>+ / −</strong> to zoom;
+</li>
+<li>view buttons: front, sides, back, 3/4, spin;
+</li>
+<li><strong>Bars</strong> shows the lengths, breadths and depths, with the skin made see-through because those lines pass through the body;
+</li>
+<li><strong>Pose</strong> switches to the photo pose, where the heights are measured.
+</li></ul>
+</li>
+<li><strong>Linking:</strong> hovering a row of a report table lights that measure up on the mannequin.
+</li>
+<li><strong>Offline:</strong> it is plain WebGL written into the page, with no internet and no external library. Without WebGL the still views stand in.
+</li></ul>
+<h2 id="dexa-style-regions-model">DEXA-style regions (model)</h2>
+<p>A DEXA scan measures fat, lean tissue and bone region by region. Here the same regions are drawn on the subject's 3D body:</p>
+<ul>
+<li><strong>Arms and head</strong> come from the MHR skeleton. Each of the 127 joints is assigned a part, and a vertex takes the part with the largest sum of skinning weights.
+</li>
+<li><strong>Legs</strong> follow the Hologic cut: below the oblique line from the crotch through each hip joint.
+</li>
+<li><strong>Android (A):</strong> trunk from the pelvic cut up 20 % of the pelvis-to-chin distance.
+</li>
+<li><strong>Gynoid (G):</strong> trunk and legs in a band that starts 1.5 × the android height below the pelvic cut and is 2 × that height tall. These are the NHANES DXXAG / Hologic APEX definitions.
+</li></ul>
+<p>Region volumes are measured: the closed mesh is voxelised at 0.5 cm, with partial voxels counted by their filled fraction, and every voxel takes the part of the nearest vertex.</p>
+<p>The split between fat and lean is a <strong>model</strong>:</p>
+<ol>
+<li><strong>Regional %fat</strong> = a + b × whole-body %fat (the measured reference when the reference file has one, else the photo ensemble), with a, b and the residual SD fitted by sex and age band (18–29, 30–39, 40–49, 50–59 y) on NHANES 2011–2018 whole-body DXA (n = 12,946 adults, exam weights). The script is <code>bin/nhanes_regional_fat_model.py</code>; it downloads the public CDC files and regenerates the tables in <code>vaila/body_regions.py</code>.
+</li>
+<li><strong>Regional mass</strong> = volume × two-compartment density (fat 0.9007, fat-free 1.100 kg/L), rescaled so the regions add up to the weighed mass. The air inside the trunk (predicted residual lung volume + 0.1 L of gut gas) is taken out of the trunk volume first: it is inside the skin but weighs nothing.
+</li>
+<li><strong>Scaling.</strong> The regional %fat values (head excepted, nearly constant in DXA) are scaled together so the regional fat masses add up to the whole-body fat mass.
+</li>
+<li><strong>Uncertainty.</strong> The SD of each region combines the NHANES residual SD and the whole-body SD.
+</li></ol>
+<p>The indices are those of a Hologic report: FM/h², FFM/h², appendicular lean/h² (with bone), android/gynoid % fat ratio, trunk/legs % fat ratio and trunk/limb fat mass ratio. Each comes with the NHANES percentile for sex and age band.</p>
+<p><strong>Limits of the model.</strong> Two people with the same whole-body %fat and the same arm volume get the same arm fat: the regional %fat values follow the population pattern, only the volumes are the subject's. It cannot see visceral fat or bone (DXA's VAT and BMC are not estimated). Sarcopenia cut-offs use lean mass without bone and are not applied. Use it for teaching and for tracking volume changes over time, not as a DEXA substitute.</p>
+<h2 id="external-reference-tape-bia-dxa">External reference (tape, BIA, DXA)</h2>
+<p>A reference file (<code>--reference</code>, template from <code>--write-reference-template</code>) holds what was measured by other methods:</p>
+<pre><code>[subject]            # fills the subject data; values typed on the command line win
+id = "P01"
+sex = "male"
+age_years = 24
+mass_kg = 72.0
+height_cm = 178.0
+date = "2026-01-15"
+
+[tape_cm]            # tape measures, same ids as measurements.csv
+waist_circ_who = 82.0
+
+[composition]        # lab body composition
+method = "BIA"
+date = "2026-01-15"
+body_fat_pct = 15.0
+fat_mass_kg = 10.8         # optional
+fat_free_mass_kg = 61.2    # optional
+bmi_kg_m2 = 22.72          # optional, checked
+ffmi_kg_m2 = 19.32         # optional, checked
+body_fat_sd_pct = 3.5      # optional: SD of the reference method</code></pre>
+<p>What the run does with it:</p>
+<ul>
+<li><strong>Subject data.</strong> Sex, age, mass and height used are compared with <code>[subject]</code>; a difference beyond 1 cm, 1 kg or 1 year is a warning (the reference was measured, the typed value may be wrong). In the window, <strong>Load reference...</strong> fills the subject fields from the file.
+</li>
+<li><strong>Reference consistency.</strong> Fat mass vs % fat × mass, fat + fat-free mass vs mass, BMI and FFMI vs mass and height: values that do not add up (beyond 0.3 kg or 0.1 kg/m²) are reported.
+</li>
+<li><strong>Composition comparison.</strong> BMI, % fat, fat and fat-free mass, FMI and FFMI, photos vs reference; every equation with its error and, for the girth equations, the waist that would make it match the reference (an order of magnitude: the equation itself errs by 3.5–4.5 points).
+</li>
+<li><strong>Body volume.</strong> The volume that the weighed mass at the reference % fat implies (tissue at the two-compartment density + residual lung volume + 0.1 L gut gas) is compared with the mannequin volume. More than 5 % too large means loose clothing, hair or a shape estimated over the clothes; the same excess inflates the girths, so the girth equations overestimate % fat.
+</li>
+<li><strong>Anchor.</strong> The DEXA-style regions use the reference % fat instead of the photo estimate (<code>--no-reference-anchor</code>, or the window checkbox, keeps the photo estimate).
+</li></ul>
+<p>The equations and the ensemble are not changed by a reference: one person does not calibrate the method. To correct the girths, add tape measures or retake the photos in tight clothing. The reference date is shown because a lab test weeks away from the photos can differ by itself.</p>
+<p>The body volume reported in <code>measurements.csv</code> and used by the regions is the volume of the mannequin stretched to the reported girths; the plain mesh volume is kept in its <code>sources</code>.</p>
+<h2 id="limitations">Limitations</h2>
+<ul>
+<li><strong>Clothing.</strong> Loose clothes are part of the silhouette: the hip and thigh corrections are limited and flagged, but the waist of a loose shirt is still the shirt's.
+</li>
+<li><strong>Posture and arms.</strong> Arms against the trunk hide the trunk width: the mesh width is kept and the flag <code>silhouette_width_not_used</code> is set. A step, a bent knee or a rotated body changes every level.
+</li>
+<li><strong>One camera.</strong> Perspective and lens distortion are not corrected. The focal length is a guess unless given. The depth map is not metric on the body.
+</li>
+<li><strong>Landmarks.</strong> Levels are proxies built on joint centres, not palpated bony landmarks. Lengths are joint-centre distances, not ISAK lengths.
+</li>
+<li><strong>Equations.</strong> They were built on specific adult populations (U.S. Navy, NHANES, Glasgow) and are not validated for children, athletes with large muscle mass, the elderly or specific clinical groups. The circumference equations themselves have SEE of 3.5–4.5 %BF, and the Navy equation is known to underestimate at the individual level.
+</li>
+<li><strong>Regional composition.</strong> See <a href="#dexa-style-regions-model">DEXA-style regions</a>: volumes are the subject's, the regional fat pattern is the NHANES average.
+</li>
+<li><strong>Validation status.</strong> The geometry and equations are unit-tested (synthetic meshes, hand-computed values). On real people the pipeline has been run, but its error against tape measures has not yet been established: use <code>--reference</code> and judge your own data.
+</li></ul>
+<h2 id="see-also">See also</h2>
+<ul>
+<li><code>yolo_depth3d</code> (Markerless 3D → YOLO26 Depth 3D): monocular 3D from video with the same depth model.
+</li>
+<li><code>sam3dinov3</code> (Markerless 3D → SAM3+DINOv3 3D): SAM 3D Body on video.
+</li>
+<li><code>fifa_anthropometry</code>: player anthropometry tables for the FIFA pipeline.
+</li></ul>
+
+        <div class="footer">
+            <p>Part of <i>vailá</i> - Multimodal Toolbox</p>
+            <p><a href="https://github.com/vaila-multimodaltoolbox/vaila">GitHub Repository</a></p>
+        </div>
+    </div>
+</body>
+</html>

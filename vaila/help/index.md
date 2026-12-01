@@ -8,16 +8,18 @@
 
 [Project documentation](../../docs/index.md) · [GitHub](https://github.com/vaila-multimodaltoolbox/vaila) · [README](../../README.md)
 
-**Documented topics:** 147 | **Categories:** 7 | **Generated on:** 25/11/2026 (v0.4.19)
+**Documented topics:** 148 | **Categories:** 7 | **Generated on:** 01/12/2026 (v0.4.19)
 
 This page lists every help topic under `vaila/help/` with links to HTML and Markdown.
 
 ---
 
-## Analysis (31)
+## Analysis (32)
 
 - **animal_open_field** — This script processes movement data of animals in an open field test, performing comprehensive kinematic analyses and generating visualizations to evaluate a...
   - [HTML](animal_open_field.html) · [Markdown](animal_open_field.md)
+- **anthropometry_photos** — This module estimates body measurements and body composition from three or four photos of a standing person.
+  - [HTML](anthropometry_photos.html) · [Markdown](anthropometry_photos.md)
 - **cluster_analysis** — This Python script processes motion capture data for trunk and pelvis rotations using clusters of anatomical markers. It reads CSV files with marker position...
   - [HTML](cluster_analysis.html) · [Markdown](cluster_analysis.md)
 - **crop_faces_atletas** — crop_faces_atletas.py batch-processes athlete photos and creates square face crops suitable for 5 x 5 cm outputs at 300 DPI. It uses MediaPipe Face Detector...
