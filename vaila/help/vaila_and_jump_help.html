@@ -70,10 +70,10 @@
 
     <h3>How to Use</h3>
     <ol>
-      <li>Run via vailá GUI or <code>python vaila/vaila_and_jump.py</code></li>
+      <li>Run via <i>vailá</i> GUI or <code>python vaila/vaila_and_jump.py</code></li>
       <li>On macOS, GUI launch reuses the main Tk window so prompts remain movable and focused.</li>
       <li>Choose the target directory with CSV files</li>
-      <li>Select data type: (1) Time of Flight, (2) Jump Height, (3) MediaPipe</li>
+      <li>Select data type: (1) Time of Flight, (2) Jump Height, (3) MediaPipe, (4) Team Batch, (5) Video + vertical reference</li>
       <li>For MediaPipe: enter subject mass (kg), video FPS, and shank length (m).<br/>
            <strong>Note:</strong> FPS can be a decimal (float) for high-speed cameras.<br/>
            To avoid prompts, place a <code>vaila_and_jump_config.toml</code> next to your CSV files with:<br/>
@@ -91,7 +91,7 @@ shank_length_m = 0.40</pre>
       <li><code>-i</code> — Input: CSV file (mode 3) or directory of CSVs (modes 1 and 2)</li>
       <li><code>-c</code> — Config TOML (required for mode 3 MediaPipe)</li>
       <li><code>-o</code> — Output directory (optional; default: next to input, timestamped)</li>
-      <li><code>-d</code> — Data type: 1 = Time of Flight (directory), 2 = Jump Height (directory), 3 = MediaPipe (single CSV + config)</li>
+      <li><code>-d</code> — Data type: 1 = Time of Flight (directory), 2 = Jump Height (directory), 3 = MediaPipe (single CSV + config), 4 = Team Batch, 5 = Video + vertical reference (<code>-i</code> video folder, optional <code>-c</code> calibration TOML)</li>
       <li><code>--gui</code> — Force GUI mode</li>
     </ul>
     <p>Example (MediaPipe, mode 3):</p>
@@ -121,6 +121,26 @@ shank_length_m = 0.40</pre>
       <li>HTML: <code>&lt;name&gt;_report_&lt;timestamp&gt;.html</code> — comprehensive report with risk table</li>
       <li>Team batch: <code>team_jump_quality_zscores_&lt;timestamp&gt;.csv</code> and a report with height distribution, Z-score matrix, and QC highlights</li>
     </ul>
+
+    <h3>Video + vertical reference (mode 5)</h3>
+    <p>Measures the CMJ straight from the jump videos of a fixed camera, with the metric scale given by a striped pole held
+    vertically at the jump spot, instead of the shank length. Full guide: <a href="cmj_video.html">cmj_video</a>.</p>
+    <ol>
+      <li>Film a <strong>calibration video</strong> of the pole at the jump spot. In the calibration window click P1 (pole tip on the floor)
+          and one or more marks up the pole; type the distance (2 marks) or the height of each mark above P1 (3 or more). The result is saved as
+          <code>vaila_cmj_calibration.toml</code>.</li>
+      <li>Every jump video of the same camera is cropped to the calibration-video geometry.</li>
+      <li><strong>You choose the pose method</strong>: MediaPipe per frame (CPU), YOLO26 pose + depth, SAM 3D Body, Sapiens2 (GPU) or monocular 3D
+          (no pole; needs a real focal length). The tool recommends none.</li>
+      <li>Mass, fps and stature come from an athletes sheet (<code>fichas_atletas.csv</code> / <code>.json</code> or <code>&lt;video stem&gt;.json</code>; only those fields are read).</li>
+      <li>Results go to <code>processed_cmj_video_&lt;timestamp&gt;/</code>: <code>cmj_video_report.html</code>, <code>cmj_video_results.csv</code>, the team report and one folder per trial.</li>
+    </ol>
+    <p>The height is the CoM rise from take-off to apex, scaled by the pole. The flight-time height <code>g&middot;T&sup2;/8</code> and the gravity QC
+    (measured <em>g</em> against the fixed 9.81 m/s&sup2;) are <strong>checks</strong>; they never change the result.</p>
+    <pre>python vaila_and_jump.py -d 5 -i /path/to/jumps -c vaila_cmj_calibration.toml -o out</pre>
+    <p>For the CSV modes, <code>[jump_context] scale_method = "shank"</code> stays the default. <code>scale_method = "vertical_reference"</code> reads
+    <code>calibration_toml</code>. <code>[jump_phase] foot_event_refine = true</code> (default) refines take-off and landing (the old 2 cm threshold was
+    late at take-off and early at landing, biasing the flight-time height by about 2 cm on a 0.20 m jump); set it to <code>false</code> to reproduce old results.</p>
 
     <h3>Calibration Check (read this first)</h3>
     <div class="note">
@@ -214,10 +234,10 @@ shank_length_m = 0.40</pre>
 
     <h3>Como Usar</h3>
     <ol>
-      <li>Execute pela GUI do vailá ou <code>python vaila/vaila_and_jump.py</code></li>
+      <li>Execute pela GUI do <i>vailá</i> ou <code>python vaila/vaila_and_jump.py</code></li>
       <li>No macOS, a execução pela GUI reutiliza a janela Tk principal para manter os diálogos móveis e com foco correto.</li>
       <li>Selecione o diretório com os CSVs</li>
-      <li>Escolha: (1) Tempo de Voo, (2) Altura, (3) MediaPipe</li>
+      <li>Escolha: (1) Tempo de Voo, (2) Altura, (3) MediaPipe, (4) Team Batch, (5) Vídeo + referência vertical</li>
       <li>Para MediaPipe: informe massa (kg), FPS e comprimento da perna (m). <strong>Nota:</strong> O FPS pode ser um número decimal (float).</li>
       <li>Confira as saídas na pasta com timestamp</li>
     </ol>
@@ -228,10 +248,23 @@ shank_length_m = 0.40</pre>
       <li><code>-i</code> — Entrada: arquivo CSV (modo 3) ou diretório de CSVs (modos 1 e 2)</li>
       <li><code>-c</code> — Config TOML (obrigatório para modo 3 MediaPipe)</li>
       <li><code>-o</code> — Diretório de saída (opcional)</li>
-      <li><code>-d</code> — Tipo: 1 = Tempo de Voo, 2 = Altura, 3 = MediaPipe</li>
+      <li><code>-d</code> — Tipo: 1 = Tempo de Voo, 2 = Altura, 3 = MediaPipe, 4 = Team Batch, 5 = Vídeo + referência vertical (<code>-i</code> pasta de vídeos, <code>-c</code> opcional: TOML de calibração)</li>
       <li><code>--gui</code> — Forçar modo gráfico</li>
     </ul>
     <p>Exemplo (MediaPipe): <code>python vaila_and_jump.py -i ficheiro.csv -c config.toml -o saida/ -d 3</code></p>
+
+    <h3>Vídeo + referência vertical (modo 5)</h3>
+    <p>Mede o CMJ direto dos vídeos de salto de uma câmera fixa, com a escala métrica dada por um bastão listrado
+    segurado na vertical no local do salto, no lugar do comprimento da perna. Guia completo: <a href="cmj_video.html">cmj_video</a> (em inglês).</p>
+    <ul>
+      <li>Grave um <strong>vídeo de calibração</strong> do bastão; na janela de calibração clique P1 (ponta do bastão no chão) e uma ou mais marcas no bastão;
+          informe a distância (2 marcas) ou a altura de cada marca acima de P1 (3 ou mais). O resultado fica em <code>vaila_cmj_calibration.toml</code>.</li>
+      <li>Cada vídeo de salto da mesma câmera é recortado na geometria do vídeo de calibração.</li>
+      <li><strong>Você escolhe o método de pose</strong> (MediaPipe por quadro, YOLO26 pose + profundidade, SAM 3D Body, Sapiens2, 3D monocular); a ferramenta não recomenda nenhum.</li>
+      <li>A altura é a subida do CoM do take-off até o ápice, escalada pelo bastão. A altura pelo tempo de voo <code>g&middot;T&sup2;/8</code> e o controle de gravidade
+          (<em>g</em> medido contra 9,81 m/s&sup2; fixo) são <strong>verificações</strong>; nunca alteram o resultado.</li>
+    </ul>
+    <p>Exemplo: <code>python vaila_and_jump.py -d 5 -i /caminho/saltos -c vaila_cmj_calibration.toml -o saida/</code></p>
 
     <h3>Saídas</h3>
     <ul>
@@ -271,7 +304,7 @@ shank_length_m = 0.40</pre>
   </section>
 
   <div class="foot">
-    Version: 0.3.141 — Updated: 14 September 2026 — Author: Prof. Paulo R. P. Santiago — License: GPL-3.0
+    Version: 0.4.19 — Updated: 02 December 2026 — Author: Prof. Paulo R. P. Santiago — License: GPL-3.0
   </div>
 </body>
 </html>

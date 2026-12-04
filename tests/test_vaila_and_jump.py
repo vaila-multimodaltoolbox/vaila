@@ -1,8 +1,8 @@
 """
 Unit tests for vaila/vaila_and_jump.py — pure calculation functions.
 
-Update Date: 27 August 2026
-Version: 0.3.117
+Update Date: 02 December 2026
+Version: 0.4.19
 
 These tests verify each atomic calculation function in isolation,
 using known inputs and expected outputs based on physics formulas.
@@ -13,13 +13,17 @@ import math
 import sys
 from pathlib import Path
 
+import matplotlib
 import numpy as np
 import pandas as pd
 import pytest
 
+matplotlib.use("Agg")
+
 # Ensure the project root is on sys.path so we can import vaila.*
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+from vaila import vaila_and_jump as vaj
 from vaila.vaila_and_jump import (
     _cmj_height_quality_check,
     _get_fppa_risk_classification,
@@ -717,3 +721,571 @@ class TestEnergyBookkeeping:
         assert kinetic == pytest.approx(potential)
         # Therefore the total mechanical energy of the jump is m*g*h, NOT their sum.
         assert potential == pytest.approx(mass * 9.81 * height)
+
+
+# ──────────────────────────────────────────────
+# Synthetic CMJ in pixels (vertical-reference scale)
+# ──────────────────────────────────────────────
+_LANDMARK_HEIGHTS_M = {  # standing height above the floor of a 1.1 m-eye-level child
+    "nose": 1.07,
+    "left_eye_inner": 1.10,
+    "left_eye": 1.10,
+    "left_eye_outer": 1.10,
+    "right_eye_inner": 1.10,
+    "right_eye": 1.10,
+    "right_eye_outer": 1.10,
+    "left_ear": 1.09,
+    "right_ear": 1.09,
+    "mouth_left": 1.03,
+    "mouth_right": 1.03,
+    "left_shoulder": 0.95,
+    "right_shoulder": 0.95,
+    "left_elbow": 0.75,
+    "right_elbow": 0.75,
+    "left_wrist": 0.58,
+    "right_wrist": 0.58,
+    "left_pinky": 0.52,
+    "right_pinky": 0.52,
+    "left_index": 0.52,
+    "right_index": 0.52,
+    "left_thumb": 0.53,
+    "right_thumb": 0.53,
+    "left_hip": 0.62,
+    "right_hip": 0.62,
+    "left_knee": 0.33,
+    "right_knee": 0.33,
+    "left_ankle": 0.07,
+    "right_ankle": 0.07,
+    "left_heel": 0.03,
+    "right_heel": 0.03,
+    "left_foot_index": 0.02,
+    "right_foot_index": 0.02,
+}
+_LANDMARK_X_M = {
+    "left": 0.10,
+    "right": -0.10,
+}
+_FPS = 119.88
+_MPP = 0.0029
+_FLOOR_ROW = 1000.0
+_SPOT_X = 960.0
+_W, _H = 1920, 1080
+_TRUE_RISE_M = 0.20
+_G = 9.81
+
+
+def _scale_dict():
+    return {
+        "source": "vertical_reference",
+        "meters_per_pixel": _MPP,
+        "floor_row_px": _FLOOR_ROW,
+        "spot_x_px": _SPOT_X,
+        "video_width_px": _W,
+        "video_height_px": _H,
+        "calibration_video": "calib.mp4",
+        "fit_residual_mm": 0.8,
+        "rod_angle_deg": 0.3,
+        "n_points": 40,
+    }
+
+
+def _synthetic_cmj(seed=0, noise_px=0.5, takeoff_frac=0.5, com_gain=None):
+    """MediaPipe-like CMJ in PIXELS.
+
+    Quiet stance, countermovement (CoM down), propulsion with the feet on the floor,
+    then a rigid projectile with a true CoM rise of exactly 0.20 m, landing, recovery.
+    Returns (DataFrame, info) with the exact foot-off/contact frames.
+    """
+    rng = np.random.default_rng(seed)
+    v0 = math.sqrt(2 * _G * _TRUE_RISE_M)
+    flight_s = 2 * v0 / _G
+    n0 = int(round(1.35 * _FPS))
+    t0 = (n0 - takeoff_frac) / _FPS  # foot-off instant (inside the frame before n0)
+    t1 = t0 + flight_s
+    n_frames = int(round((t1 + 1.6) * _FPS))
+    t = np.arange(n_frames) / _FPS
+    t_down, t_bottom, s_bottom, s_to = 0.6, 1.05, -0.15, 0.05
+
+    s = np.zeros(n_frames)
+    d = np.zeros(n_frames)
+    for i, ti in enumerate(t):
+        if ti < t_down:
+            s[i] = 0.0
+        elif ti < t_bottom:
+            s[i] = s_bottom * 0.5 * (1 - math.cos(math.pi * (ti - t_down) / (t_bottom - t_down)))
+        elif ti < t0:
+            s[i] = s_bottom + (s_to - s_bottom) * 0.5 * (
+                1 - math.cos(math.pi * (ti - t_bottom) / (t0 - t_bottom))
+            )
+        elif ti < t1:
+            s[i] = s_to
+            tau = ti - t0
+            d[i] = v0 * tau - 0.5 * _G * tau**2
+        elif ti < t1 + 0.35:
+            s[i] = s_to + (-0.10 - s_to) * 0.5 * (1 - math.cos(math.pi * (ti - t1) / 0.35))
+        elif ti < t1 + 0.85:
+            s[i] = -0.10 * 0.5 * (1 + math.cos(math.pi * (ti - t1 - 0.35) / 0.5))
+        else:
+            s[i] = 0.0
+
+    cols: dict[str, np.ndarray] = {"frame_index": np.arange(n_frames)}
+    weights = {}
+    for name, h0 in _LANDMARK_HEIGHTS_M.items():
+        w = float(np.clip((h0 - 0.07) / 0.55, 0.0, 1.0))
+        weights[name] = w
+        side = _LANDMARK_X_M["left"] if name.startswith("left") else _LANDMARK_X_M["right"]
+        if name == "nose":
+            side = 0.0
+        height_m = h0 + w * s + d
+        cols[f"{name}_x"] = _SPOT_X + side / _MPP + rng.normal(0, noise_px, n_frames)
+        cols[f"{name}_y"] = _FLOOR_ROW - height_m / _MPP + rng.normal(0, noise_px, n_frames)
+        cols[f"{name}_z"] = rng.normal(0, 0.002, n_frames)
+    df = pd.DataFrame(cols)
+    if com_gain is not None:
+        # External (3D body-model-like) CoM: 0.60 m high with a scaled dynamic part.
+        com_m = 0.60 + com_gain * (0.7 * s + d)
+        df["cg_x"] = _SPOT_X + rng.normal(0, noise_px, n_frames)
+        df["cg_y"] = _FLOOR_ROW - com_m / _MPP + rng.normal(0, noise_px, n_frames)
+    first_contact = int(np.ceil(t1 * _FPS))
+    info = {"takeoff_frame": n0, "landing_frame": first_contact, "t0": t0, "t1": t1}
+    return df, info
+
+
+def _run_synthetic(tmp_path, df, name, *, coords="pixel", scale=None, **kwargs):
+    csv = tmp_path / f"{name}.csv"
+    df.to_csv(csv, index=False)
+    out = tmp_path / f"out_{name}"
+    out.mkdir()
+    kwargs.setdefault("context", {"mass_kg": 30.0, "fps": _FPS})
+    ok = vaj.process_mediapipe_data(
+        str(csv), str(out), coords=coords, scale=_scale_dict() if scale is None else scale, **kwargs
+    )
+    assert ok is True
+    return pd.read_csv(next(out.glob("*_jump_results_*.csv"))).iloc[0]
+
+
+def _opts(refine):
+    return vaj._jump_phase_options_from_cfg({"foot_event_refine": refine})
+
+
+@pytest.fixture(scope="module", autouse=False)
+def light_rendering():
+    """Skip the expensive figure/GIF rendering; computation and CSV/HTML export still run."""
+    mp = pytest.MonkeyPatch()
+    for name in (
+        "generate_normalized_diagnostic_plot",
+        "plot_jump_phases_analysis",
+        "plot_jump_cg_feet_analysis",
+    ):
+        mp.setattr(vaj, name, lambda *a, **kw: "")
+    for name in ("generate_jump_plots", "plot_valgus_event"):
+        mp.setattr(vaj, name, lambda *a, **kw: [])
+    for name in (
+        "generate_jump_animation_gif",
+        "plot_jump_stickfigures_subplot",
+        "plot_jump_stickfigures_with_cg",
+        "plot_valgus_ratio",
+        "plot_fppa_time_series",
+    ):
+        mp.setattr(vaj, name, lambda *a, **kw: None)
+    yield
+    mp.undo()
+
+
+@pytest.fixture(scope="module")
+def synthetic(tmp_path_factory, light_rendering):
+    tmp = tmp_path_factory.mktemp("vref")
+    df, info = _synthetic_cmj()
+    ctx_before = vaj._JUMP_CONTEXT
+    refined = _run_synthetic(tmp, df, "refined", phase_options=_opts(True))
+    raw = _run_synthetic(tmp, df, "raw", phase_options=_opts(False))
+    assert vaj._JUMP_CONTEXT is ctx_before  # an explicit context never touches the global
+    return {"tmp": tmp, "df": df, "info": info, "refined": refined, "raw": raw}
+
+
+def _to_metric(df):
+    """The synthetic pixel CMJ as metres, y up (what a monocular depth backend returns)."""
+    out = df.copy()
+    for col in [c for c in out.columns if c.endswith("_x")]:
+        out[col] = (out[col] - _SPOT_X) * _MPP
+    for col in [c for c in out.columns if c.endswith("_y")]:
+        out[col] = (_FLOOR_ROW - out[col]) * _MPP
+    return out
+
+
+class TestMetricCoords:
+    """coords="metric": metres in, nothing scaled; the scale provenance is the depth network."""
+
+    SCALE = {
+        "source": "monocular_depth",
+        "depth_model": "yolo26l-depth.pt",
+        "focal_px": 2203.0,
+        "focal_source": "guess: image diagonal",
+        "meters_per_pixel": 0.00221,
+    }
+
+    def test_metric_input_gives_the_true_rise_and_valid_gravity(self, synthetic):
+        metric = _to_metric(synthetic["df"])
+        row = _run_synthetic(
+            synthetic["tmp"],
+            metric,
+            "metric",
+            coords="metric",
+            scale=self.SCALE,
+            phase_options=_opts(True),
+        )
+        assert abs(row["height_com_takeoff_ref_m"] - _TRUE_RISE_M) < 0.01
+        assert abs(row["height_foot_contact_method_m"] - _TRUE_RISE_M) < 0.015
+        assert row["gravity_check_status"] == "ok"
+        assert row["gravity_check_g_measured_m_s2"] == pytest.approx(9.81, rel=0.05)
+        assert row["conversion_factor"] == pytest.approx(1.0)
+        ref = synthetic["refined"]
+        for key in ("height_com_takeoff_ref_m", "height_foot_contact_method_m"):
+            assert row[key] == pytest.approx(ref[key], abs=1e-3)  # same data as the pixel run
+
+    def test_metric_provenance_is_recorded_and_not_the_pole(self, synthetic):
+        row = _run_synthetic(
+            synthetic["tmp"],
+            _to_metric(synthetic["df"]),
+            "metric_prov",
+            coords="metric",
+            scale=self.SCALE,
+            phase_options=_opts(True),
+        )
+        assert row["scale_method"] == "monocular_depth"
+        assert row["scale_depth_model"] == "yolo26l-depth.pt"
+        assert row["scale_focal_px"] == pytest.approx(2203.0)
+        assert row["meters_per_pixel"] == pytest.approx(0.00221)
+        report = next((synthetic["tmp"] / "out_metric_prov").glob("*_report_*.html")).read_text()
+        assert "monocular depth network (not the pole)" in report
+        assert "vertical reference (calibration video)" not in report
+        assert "yolo26l-depth.pt" in report
+
+    def test_metric_without_scale_defaults_to_monocular_depth(self, synthetic, tmp_path):
+        csv = tmp_path / "m.csv"
+        _to_metric(synthetic["df"]).to_csv(csv, index=False)
+        out = tmp_path / "out_m"
+        out.mkdir()
+        ok = vaj.process_mediapipe_data(
+            str(csv),
+            str(out),
+            coords="metric",
+            context={"mass_kg": 30.0, "fps": _FPS},
+            phase_options=_opts(True),
+        )
+        assert ok is True
+        row = pd.read_csv(next(out.glob("*_jump_results_*.csv"))).iloc[0]
+        assert row["scale_method"] == "monocular_depth"
+        assert abs(row["height_com_takeoff_ref_m"] - _TRUE_RISE_M) < 0.01
+
+    def test_unknown_coords_is_rejected_with_the_three_options(self, synthetic, tmp_path):
+        csv = tmp_path / "x.csv"
+        synthetic["df"].to_csv(csv, index=False)
+        # process_mediapipe_data reports errors by returning False after printing them
+        ok = vaj.process_mediapipe_data(
+            str(csv), str(tmp_path), coords="meters", context={"mass_kg": 30.0, "fps": _FPS}
+        )
+        assert ok is False
+
+
+class TestVerticalReferenceScale:
+    def test_gravity_check_validates_the_scale(self, synthetic):
+        row = synthetic["refined"]
+        assert row["gravity_check_status"] == "ok"
+        assert row["gravity_check_g_measured_m_s2"] == pytest.approx(9.81, rel=0.05)
+
+    def test_com_takeoff_referenced_height_is_the_true_rise(self, synthetic):
+        assert abs(synthetic["refined"]["height_com_takeoff_ref_m"] - _TRUE_RISE_M) < 0.01
+
+    def test_foot_contact_height_with_refinement(self, synthetic):
+        assert abs(synthetic["refined"]["height_foot_contact_method_m"] - _TRUE_RISE_M) < 0.015
+
+    def test_unrefined_foot_events_under_estimate_the_jump(self, synthetic):
+        refined = synthetic["refined"]["height_foot_contact_method_m"]
+        raw = synthetic["raw"]["height_foot_contact_method_m"]
+        assert raw < refined - 0.008
+        assert (
+            synthetic["raw"]["height_com_takeoff_ref_m"]
+            < (synthetic["refined"]["height_com_takeoff_ref_m"])
+        )
+        assert synthetic["raw"]["foot_event_tolerance_m"] == pytest.approx(0.02)
+
+    def test_refined_events_enclose_the_raw_crossings(self, synthetic):
+        r = synthetic["refined"]
+        assert r["left_takeoff_frame"] <= r["left_takeoff_frame_thr2cm"]
+        assert r["left_landing_frame"] >= r["left_landing_frame_thr2cm"]
+        assert r["foot_event_refine"]
+        assert 0.005 <= r["foot_event_tolerance_m"] < 0.02
+        assert r["foot_event_source"] == "keypoints"
+
+    def test_results_carry_the_scale_provenance(self, synthetic):
+        r = synthetic["refined"]
+        assert r["scale_method"] == "vertical_reference"
+        assert r["meters_per_pixel"] == pytest.approx(_MPP)
+        assert r["calibration_video"] == "calib.mp4"
+        assert r["fit_residual_mm"] == pytest.approx(0.8)
+        assert r["rod_angle_deg"] == pytest.approx(0.3)
+        assert r["com_model"] == "winter2009_2d"
+        assert r["conversion_factor"] == pytest.approx(1.0)
+        report = next((synthetic["tmp"] / "out_refined").glob("*_report_*.html")).read_text()
+        assert "<h2>Calibration</h2>" in report
+        assert "independent validation" in report
+
+    def test_normalized_coordinates_give_the_same_heights(self, synthetic):
+        tmp = synthetic["tmp"]
+        df = synthetic["df"].copy()
+        for col in df.columns:
+            if col.endswith("_x"):
+                df[col] = df[col] / _W
+            elif col.endswith("_y"):
+                df[col] = df[col] / _H
+        norm = _run_synthetic(tmp, df, "norm", coords="normalized", phase_options=_opts(True))
+        ref = synthetic["refined"]
+        for key in ("height_com_takeoff_ref_m", "height_foot_contact_method_m"):
+            assert norm[key] == pytest.approx(ref[key], abs=1e-3)
+
+    def test_scale_object_with_to_scale_dict(self, synthetic):
+        class _Calib:
+            def to_scale_dict(self):
+                return _scale_dict()
+
+        row = _run_synthetic(
+            synthetic["tmp"], synthetic["df"], "obj", scale=_Calib(), phase_options=_opts(True)
+        )
+        assert row["height_com_takeoff_ref_m"] == pytest.approx(
+            synthetic["refined"]["height_com_takeoff_ref_m"], abs=1e-9
+        )
+
+    def test_real_calibration_object_and_toml_context(self, synthetic):
+        calib_mod = pytest.importorskip("vaila.cmj_calibration")
+        points = [(_SPOT_X, _FLOOR_ROW), (_SPOT_X, _FLOOR_ROW - 1.0 / _MPP)]
+        calib = calib_mod.VerticalCalibration.from_points(
+            "calib.mp4", 0, _W, _H, points, [0.0, 1.0], point0_on_floor=True
+        )
+        ref = synthetic["refined"]
+        row = _run_synthetic(
+            synthetic["tmp"], synthetic["df"], "calobj", scale=calib, phase_options=_opts(True)
+        )
+        assert row["scale_method"] == "vertical_reference"
+        assert row["height_com_takeoff_ref_m"] == pytest.approx(
+            ref["height_com_takeoff_ref_m"], abs=2e-3
+        )
+        # Same calibration resolved from the TOML named in [jump_context], no explicit scale.
+        folder = synthetic["tmp"] / "toml_ctx"
+        folder.mkdir()
+        calib.save_toml(folder / "vaila_cmj_calibration.toml")
+        csv = folder / "trial.csv"
+        synthetic["df"].to_csv(csv, index=False)
+        out = folder / "out"
+        out.mkdir()
+        ctx = vaj._jump_context_from_cfg(
+            {"mass_kg": 30, "fps": _FPS, "scale_method": "vertical_reference"}
+        )
+        assert vaj.process_mediapipe_data(
+            str(csv), str(out), context=ctx, coords="pixel", phase_options=_opts(True)
+        )
+        from_toml = pd.read_csv(next(out.glob("*_jump_results_*.csv"))).iloc[0]
+        assert from_toml["height_com_takeoff_ref_m"] == pytest.approx(
+            row["height_com_takeoff_ref_m"], abs=1e-6
+        )
+
+    def test_provided_com_is_used(self, synthetic):
+        tmp = synthetic["tmp"]
+        df, _ = _synthetic_cmj(com_gain=0.5)
+        row = _run_synthetic(tmp, df, "provided", phase_options=_opts(True))
+        assert row["com_model"] == "provided"
+        # The provided CoM rises 0.10 m in flight (gain 0.5), not the 0.20 m of the
+        # Winter model computed from the keypoints.
+        assert abs(row["height_com_takeoff_ref_m"] - 0.5 * _TRUE_RISE_M) < 0.01
+
+    def test_external_foot_events_override_the_keypoints(self, synthetic):
+        info = synthetic["info"]
+        row = _run_synthetic(
+            synthetic["tmp"],
+            synthetic["df"],
+            "external",
+            phase_options=_opts(True),
+            foot_events={
+                "takeoff_frame": info["takeoff_frame"],
+                "landing_frame": info["landing_frame"],
+                "source": "sam3_silhouette",
+            },
+        )
+        assert abs(row["height_foot_contact_method_m"] - _TRUE_RISE_M) < 0.005
+        assert row["foot_event_source"] == "sam3_silhouette"
+        assert row["left_takeoff_frame"] == info["takeoff_frame"]
+        assert row["right_landing_frame"] == info["landing_frame"]
+        assert row["left_takeoff_frame_keypoints"] == synthetic["refined"]["left_takeoff_frame"]
+        assert abs(row["height_com_takeoff_ref_m"] - _TRUE_RISE_M) < 0.01
+
+    def test_invalid_scale_returns_false(self, synthetic):
+        csv = synthetic["tmp"] / "bad.csv"
+        synthetic["df"].to_csv(csv, index=False)
+        out = synthetic["tmp"] / "out_bad"
+        out.mkdir()
+        ok = vaj.process_mediapipe_data(
+            str(csv),
+            str(out),
+            context={"mass_kg": 30.0, "fps": _FPS},
+            scale={"meters_per_pixel": 0.0, "video_width_px": 1, "video_height_px": 1},
+            coords="pixel",
+        )
+        assert ok is False
+
+
+class TestScaleMethodContext:
+    def test_shank_config_returns_exactly_the_legacy_dict(self):
+        ctx = _jump_context_from_cfg({"mass_kg": 75, "fps": 240, "shank_length_m": 0.4})
+        assert ctx == {"mass_kg": 75.0, "fps": 240.0, "shank_length_m": 0.4}
+        explicit = _jump_context_from_cfg(
+            {"mass_kg": 75, "fps": 240, "shank_length_m": 0.4, "scale_method": "shank"}
+        )
+        assert explicit == ctx
+
+    def test_vertical_reference_without_shank(self):
+        ctx = _jump_context_from_cfg(
+            {"mass_kg": 30, "fps": 119.88, "scale_method": "vertical_reference"}
+        )
+        assert ctx is not None
+        assert ctx["scale_method"] == "vertical_reference"
+        assert "shank_length_m" not in ctx
+        assert ctx["calibration_toml"] == "vaila_cmj_calibration.toml"
+
+    def test_vertical_reference_with_shank_and_calibration_file(self):
+        ctx = _jump_context_from_cfg(
+            {
+                "mass_kg": 30,
+                "fps": 119.88,
+                "shank_length_m": 0.31,
+                "scale_method": "vertical_reference",
+                "calibration_toml": "my_calib.toml",
+            }
+        )
+        assert ctx is not None
+        assert ctx["shank_length_m"] == pytest.approx(0.31)
+        assert ctx["calibration_toml"] == "my_calib.toml"
+
+    def test_vertical_reference_still_needs_mass_and_fps(self):
+        assert (
+            _jump_context_from_cfg({"mass_kg": 0, "fps": 120, "scale_method": "vertical_reference"})
+            is None
+        )
+        assert (
+            _jump_context_from_cfg({"mass_kg": 30, "fps": 0, "scale_method": "vertical_reference"})
+            is None
+        )
+
+    def test_unknown_scale_method_is_rejected(self):
+        assert (
+            _jump_context_from_cfg(
+                {"mass_kg": 30, "fps": 120, "shank_length_m": 0.4, "scale_method": "magic"}
+            )
+            is None
+        )
+
+    def test_loaded_from_toml_file(self, tmp_path):
+        toml_path = tmp_path / "config.toml"
+        toml_path.write_text(
+            '[jump_context]\nmass_kg = 30\nfps = 119.88\nscale_method = "vertical_reference"\n',
+            encoding="utf-8",
+        )
+        ctx = _load_jump_context_from_file(toml_path)
+        assert ctx is not None and ctx["scale_method"] == "vertical_reference"
+
+    def test_foot_event_refine_option_parsing(self):
+        assert vaj._jump_phase_options_from_cfg(None)["foot_event_refine"] is True
+        assert (
+            vaj._jump_phase_options_from_cfg({"foot_event_refine": False})["foot_event_refine"]
+            is False
+        )
+        assert (
+            vaj._jump_phase_options_from_cfg({"foot_event_refine": "no"})["foot_event_refine"]
+            is False
+        )
+
+    def test_qc_note_mentions_the_calibration_in_vertical_reference_mode(self):
+        phase_results = {
+            "height_cg_method_m": 0.95,
+            "height_com_takeoff_ref_m": 0.95,
+            "left_takeoff_frame": None,
+            "right_takeoff_frame": None,
+        }
+        shank = _cmj_height_quality_check(phase_results, fps=240)
+        vref = _cmj_height_quality_check(phase_results, fps=240, scale_method="vertical_reference")
+        shank_note = str(shank["height_qc_note"])
+        vref_note = str(vref["height_qc_note"])
+        assert "shank_length_m" in shank_note
+        assert "shank_length_m" not in vref_note
+        assert "vertical-reference calibration" in vref_note
+
+
+_FIXTURE_CSV = Path(__file__).parent / "vaila_and_jump/vaila_mediapipe/salto_mp_norm_savgol.csv"
+
+
+@pytest.mark.usefixtures("light_rendering")
+class TestShankModeRegression:
+    """Golden values captured by running the pre-change HEAD code on the sample CSV."""
+
+    def test_shank_path_unchanged_with_raw_foot_events(self, tmp_path):
+        out = tmp_path / "out"
+        out.mkdir()
+        ok = vaj.process_mediapipe_data(
+            str(_FIXTURE_CSV),
+            str(out),
+            phase_options=_opts(False),
+            context={"mass_kg": 75.0, "fps": 240.0, "shank_length_m": 0.40},
+        )
+        assert ok is True
+        row = pd.read_csv(next(out.glob("*_jump_results_*.csv"))).iloc[0]
+        golden = {
+            "height_cg_method_m": 0.348161,
+            "height_com_takeoff_ref_m": 0.171065,
+            "gravity_check_g_measured_m_s2": 605.368784,
+            "max_power_W": 256296.553515,
+            "takeoff_frame": 99,
+            "landing_frame": 116,
+            "left_takeoff_frame": 102,
+            "right_takeoff_frame": 101,
+            "left_landing_frame": 114,
+            "right_landing_frame": 115,
+            "conversion_factor": 3.505318,
+        }
+        for key, expected in golden.items():
+            assert row[key] == pytest.approx(expected, rel=1e-6), key
+        assert row["scale_method"] == "shank"
+        assert row["com_model"] == "winter2009_2d"
+        assert row["foot_event_refine"] == False  # noqa: E712 (numpy bool from CSV)
+
+    def test_refinement_only_moves_events_outwards_on_the_sample(self, tmp_path):
+        rows = {}
+        for refine in (False, True):
+            out = tmp_path / f"out_{int(refine)}"
+            out.mkdir()
+            assert vaj.process_mediapipe_data(
+                str(_FIXTURE_CSV),
+                str(out),
+                phase_options=_opts(refine),
+                context={"mass_kg": 75.0, "fps": 240.0, "shank_length_m": 0.40},
+            )
+            rows[refine] = pd.read_csv(next(out.glob("*_jump_results_*.csv"))).iloc[0]
+        assert rows[True]["left_takeoff_frame"] <= rows[False]["left_takeoff_frame"]
+        assert rows[True]["left_landing_frame"] >= rows[False]["left_landing_frame"]
+        assert rows[True]["left_takeoff_frame_thr2cm"] == rows[False]["left_takeoff_frame"]
+
+    def test_shank_scale_measured_in_pixel_units_with_image_size(self, tmp_path):
+        out = tmp_path / "out_px"
+        out.mkdir()
+        ctx = {
+            "mass_kg": 75.0,
+            "fps": 240.0,
+            "shank_length_m": 0.40,
+            "image_width_px": 1920,
+            "image_height_px": 1080,
+        }
+        assert vaj.process_mediapipe_data(
+            str(_FIXTURE_CSV), str(out), phase_options=_opts(False), context=ctx
+        )
+        row = pd.read_csv(next(out.glob("*_jump_results_*.csv"))).iloc[0]
+        assert row["conversion_factor_unit"] == "px"
+        # metres per pixel of a ~0.4 m shank that spans roughly 100-400 px
+        assert 0.0005 < row["conversion_factor_m_per_unit"] < 0.01

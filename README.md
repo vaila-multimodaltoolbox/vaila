@@ -386,6 +386,8 @@ momentum sources, braking/propulsive force estimates, phase QC and Team Batch co
 These markerless estimates are not force-platform measurements. See the
 [complete metric/event dictionary and validation notes](docs/cmj_pods.md).
 
+Vertical Jump option 5 (*Video + vertical reference*) measures the CMJ from the videos of a fixed camera, with the scale given by a striped pole in a calibration video instead of the shank length; you choose the pose method and the flight-time height is only a check. See [cmj_video help](vaila/help/cmj_video.md).
+
 File Manager now shares previewed operations between GUI and CLI; YouTube Downloader uses one reviewed URL list with MP4/MP3 selection, progress and cooperative cancellation. See [File Manager help](vaila/help/filemanager.md), [Downloader help](vaila/help/vaila_ytdown.md) and the project [/debug skill](.agents/skills/debug/SKILL.md).
 
 ## Introduction

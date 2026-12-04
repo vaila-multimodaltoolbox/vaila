@@ -1,0 +1,233 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>vailá - cmj_video</title>
+    <style>
+        body { font-family: Arial, sans-serif; margin: 40px; line-height: 1.6; background: #f8f9fa; color: #212529; }
+        .container { max-width: 860px; margin: 0 auto; background: #fff; padding: 32px; border-radius: 8px; box-shadow: 0 1px 4px rgba(0,0,0,0.08); }
+        h1 { color: #212529; border-bottom: 2px solid #333; padding-bottom: 10px; }
+        h2 { color: #212529; margin-top: 28px; }
+        h3 { color: #212529; margin-top: 18px; }
+        .module-info { background: #e9ecef; padding: 14px 18px; border-radius: 6px; margin: 20px 0; }
+        .module-info p { margin: 6px 0; }
+        table { border-collapse: collapse; width: 100%; margin: 12px 0; font-size: 0.95em; }
+        th, td { border: 1px solid #dee2e6; padding: 10px 12px; text-align: left; }
+        th { background: #e9ecef; }
+        code { background: #e9ecef; padding: 2px 6px; border-radius: 4px; }
+        pre { background: #f1f3f5; padding: 14px; border-radius: 6px; overflow-x: auto; }
+        pre code { background: none; padding: 0; }
+        ul { margin: 10px 0; padding-left: 24px; }
+        .note { background: #fff3cd; border-left: 4px solid #ffc107; padding: 12px 16px; margin: 16px 0; border-radius: 4px; }
+        .footer { margin-top: 36px; padding-top: 20px; border-top: 1px solid #dee2e6; color: #495057; font-size: 0.9em; }
+        .footer a { color: #0d6efd; }
+    </style>
+</head>
+<body>
+    <div class="container">
+<h1><i>vailá</i> - cmj_video</h1>
+<h2 id="module-information">Module information</h2>
+<table>
+<thead>
+<tr><th>Field</th><th>Value</th></tr>
+</thead>
+<tbody>
+<tr><td><strong>Category</strong></td><td>Analysis / Vertical jump</td></tr>
+<tr><td><strong>File</strong></td><td><code>vaila/cmj_video.py</code> (+ <code>cmj_calibration.py</code>, <code>cmj_ai.py</code>; engine <code>vaila/vaila_and_jump.py</code>)</td></tr>
+<tr><td><strong>Version</strong></td><td>0.4.19</td></tr>
+<tr><td><strong>Updated</strong></td><td>02 December 2026</td></tr>
+<tr><td><strong>Author</strong></td><td>Paulo Santiago</td></tr>
+<tr><td><strong>GUI</strong></td><td>Yes — Frame B → <strong>Vertical Jump</strong> → option 5 <i>Video + vertical reference</i></td></tr>
+<tr><td><strong>CLI</strong></td><td>Yes — <code>python -m vaila.cmj_video {calibrate, run, compare}</code> and <code>python -m vaila.cmj_calibration</code></td></tr>
+<tr><td><strong>Runtime</strong></td><td>Depends on the method you choose: about 30 s per video (MediaPipe, CPU) to about 8 min (Sapiens2, GPU)</td></tr>
+</tbody>
+</table>
+<h2 id="what-it-does">What it does</h2>
+<p>This module measures the height of a countermovement jump (CMJ) from the video of a fixed camera, with the scale given by a vertical reference (a striped pole).</p>
+<p>The metric scale comes from a <strong>vertical reference</strong>: a striped range pole held upright at the jump spot, filmed once with the same fixed camera.</p>
+<p>Why a pole instead of the shank length: the old scale (a shank length typed by the user, 0.40 m by default) is a guess about one body segment. A pole of known length is measured by the camera in the same image, at the same place, so the metres-per-pixel factor does not depend on who the athlete is.</p>
+<p>You get, for every jump video of a folder:</p>
+<ul>
+<li>the <strong>jump height</strong>: rise of the centre of mass (CoM) from the take-off instant to the apex, scaled by the pole;</li>
+<li>a <strong>check</strong> of that height, never used to change it: the height from the flight time, <code>g·T²/8</code>, and its difference in cm;</li>
+<li>a <strong>gravity QC</strong>: the measured <i>g</i> of the CoM parabola in flight against the fixed 9.81 m/s²;</li>
+<li>the usual individual report of the jump engine (phases, power, plots, HTML), a team report and one summary table.</li>
+</ul>
+<p>The <strong>pose method is yours to choose</strong>. The tool does not recommend one; the methods differ in speed, hardware and in what they measure (see <a href="#pose-methods">Pose methods</a>).</p>
+<h2 id="workflow">Workflow</h2>
+<ol>
+<li><strong>Calibration video.</strong> Film a striped pole held vertically at the spot where the athletes will jump, with the same fixed camera.</li>
+<li><strong>Calibrate</strong> (once per camera set-up). A window opens with the frame slider, mouse-wheel zoom and right-button pan.
+<ul>
+<li>Click <strong>P1</strong> = the pole tip on the floor, then one or more marks up the pole.</li>
+<li>With <strong>2 marks</strong> you type the real distance between them, in metres.</li>
+<li>With <strong>3 or more marks</strong> you type the height of each mark above P1; a robust line fit is used and the <strong>residual in mm</strong> is shown.</li>
+<li>The result is saved as <code>vaila_cmj_calibration.toml</code>: metres per pixel, floor row, jump spot, pole angle and the crop of the calibration video inside the full frame.</li>
+</ul></li>
+<li><strong>Crop.</strong> Every jump video of the same camera must be in the geometry of the calibration video, so the pole pixels and the athlete pixels share one coordinate system (bystanders outside the crop are ignored). Two ways:
+<ul>
+<li><strong>Recommended:</strong> crop the jump videos yourself with the <i>vailá</i> Resize/Crop tool (<code>vaila/resize_video.py</code>), using the <strong>same ROI</strong> as the calibration video. A video that already has the size of the calibration video is accepted as it is (<code>identity</code>, no copy).</li>
+<li>Or leave the full-frame videos in the folder and let <code>cmj_video</code> crop them. The pipeline's own crop reproduces <code>resize_video</code> exactly: OpenCV <code>frame[y:y+h, x:x+w]</code>, then <code>cv2.resize</code> with <code>INTER_LINEAR</code>, every frame kept, encoded with libx264 at crf 10. (An earlier version used the <code>ffmpeg</code> crop filter, which rounds x/y to even numbers for yuv420 and so was 1–2 px off for odd x/y. The jump height is not affected, but the floor row and the jump spot come from the calibration, so the crop must be identical.)</li>
+</ul></li>
+<li><strong>Choose the pose method</strong> (see below) and, optionally, where take-off and landing come from (foot keypoints or the SAM 3 silhouette).</li>
+<li><strong>Run.</strong> Mass, frame rate and stature are read from an athletes sheet (see <a href="#athlete-data">Athlete data</a>).</li>
+<li><strong>Read the results</strong> in <code>processed_cmj_video_&lt;timestamp&gt;/</code>.</li>
+</ol>
+<p>In the GUI: <i>Vertical Jump</i> → choose the folder with the jump videos → option 5 → calibration → options → run.</p>
+<h2 id="pose-methods">Pose methods</h2>
+<p>You choose one with <code>--backend</code> (or in the GUI options window). If you give none, <code>mediapipe</code> runs; this is only a default so the command works, not a recommendation.</p>
+<table>
+<thead>
+<tr><th><code>--backend</code></th><th>What it is</th><th>Hardware</th><th>Time per video</th><th>Notes</th></tr>
+</thead>
+<tbody>
+<tr><td><code>mediapipe</code></td><td>MediaPipe pose, <strong>one independent detection per frame</strong> (IMAGE mode, heavy model)</td><td>CPU</td><td>about 30 s</td><td>Own process. Not the video mode: see <a href="#validation">Validation</a>.</td></tr>
+<tr><td><code>yolo26depth</code></td><td>YOLO26 pose + YOLO26 depth</td><td>GPU</td><td>about 20 s</td><td>The feet fall back to the ankles: <strong>do not use its feet for take-off/landing events</strong> (use <code>--contacts sam3</code>, or another method).</td></tr>
+<tr><td><code>sam3d</code></td><td>SAM 3 tracking + SAM 3D Body; the CoM comes from the 3D body model (De Leva) projected to the image</td><td>GPU</td><td>about 4 min</td><td>Body-model CoM instead of the 2D segment model.</td></tr>
+<tr><td><code>sapiens2</code></td><td>SAM 3 tracking + Sapiens2, 308 keypoints mapped to the 33 MediaPipe names</td><td>GPU, <code>uv sync --extra sapiens</code>, then <code>bash bin/setup_sapiens2.sh</code></td><td>about 8 min</td><td></td></tr>
+<tr><td><code>yolo3d_mono</code></td><td><strong>Monocular 3D</strong> (<code>vaila/yolo_depth3d.py</code>, YOLO26 depth), metric units, <strong>no pole</strong></td><td>GPU</td><td>not timed here</td><td>Labelled "estimate". Needs a real focal length, see below.</td></tr>
+</tbody>
+</table>
+<h3 id="monocular-3d-needs-a-real-focal-length">Monocular 3D needs a real focal length</h3>
+<p>The monocular method gets its scale from the depth network and the camera focal length, not from the pole. Give the focal length in one of three ways:</p>
+<ul>
+<li><code>--focal-px F</code>: focal length in pixels of the <strong>full</strong> video;</li>
+<li><code>--intrinsics-toml FILE</code>: an intrinsics TOML from <a href="chessboard_calib.html">Chessboard Calib</a>;</li>
+<li><code>--focal-from-pole</code>: the focal length derived from the pole (hip depth / pole metres per pixel). Then the result is <strong>not independent</strong> of the pole.</li>
+</ul>
+<p><code>--full-size WxH</code> (for example <code>1920x1080</code>) is the size of the <strong>uncropped</strong> video. It places the camera principal point inside the crop when the jump videos are already cropped. If you omit it, the size comes from the calibration crop, then from the athletes sheet (<code>video_largura_px</code> / <code>video_altura_px</code>), then the ROI centre is used. <code>cmj_ai</code> writes a pinhole intrinsics TOML for <code>yolo_depth3d</code> from these values.</p>
+<p><strong>Limitations (read before trusting this method):</strong></p>
+<ul>
+<li>With a guessed focal length (the image diagonal) the heights were <strong>40–47 % low</strong> on the real dataset; with the pole-derived focal length they were within about 8 %.</li>
+<li>The principal point barely matters (about 0.1 mm of height).</li>
+<li><strong>The YOLO26 depth network is not field-of-view invariant.</strong> On the pre-cropped 638x1072 ROI it estimates about <strong>half</strong> the depth it gives on the full 1920x1080 frame (hip about 1.5 m against about 3.0 m). With a real focal length (about 1314 px) the monocular heights on the cropped video therefore come out about <strong>half</strong> of the true value.</li>
+<li>With <code>--focal-from-pole</code> the focal length becomes about 660 px and the result is essentially the pole method plus depth noise: it is not an independent estimate.</li>
+<li>For a genuinely independent monocular estimate, use the <strong>full-frame video</strong> plus a <strong>real focal length</strong> (an intrinsics TOML from Chessboard Calib). Do not run it on the crop.</li>
+</ul>
+<h2 id="take-off-and-landing---contacts">Take-off and landing: <code>--contacts</code></h2>
+<table>
+<thead>
+<tr><th>Value</th><th>Source</th></tr>
+</thead>
+<tbody>
+<tr><td><code>keypoints</code></td><td>foot keypoints (the toe, <code>foot_index</code>, is used)</td></tr>
+<tr><td><code>sam3</code></td><td>the lowest row of the SAM 3 silhouette of the selected person (needs a GPU; reuses the SAM 3 run of <code>sam3d</code>/<code>sapiens2</code> when present)</td></tr>
+</tbody>
+</table>
+<p>The CoM height does not depend on this choice; the flight-time <strong>check</strong> does.</p>
+<ul>
+<li><strong><code>yolo26depth</code> + <code>keypoints</code>:</strong> COCO-17 has no toe point, so heel and <code>foot_index</code> are the <strong>ankle</strong>, which lifts with the heel long before toe-off. Take-off comes 4–7 frames early and heights read higher than with every other method. The method is still yours to choose: the run is not refused, the CSV column <code>foot_events_source</code> says <code>keypoints (ankle: COCO-17 has no toe point; ...)</code>, the trial status reads <code>manual_review</code> (never <code>plausible</code>) with a note recommending <code>--contacts sam3</code>, the CLI prints a warning at the start and the GUI options window shows a hint. The floor depth check then reports <code>depth_row_source = ankle (biased)</code> when there is no silhouette.</li>
+<li><strong><code>yolo3d_mono</code> + <code>keypoints</code>:</strong> the metric 3D feet carry the depth noise of the model, so take-off/landing are read on the <strong>2D MediaPipe feet</strong> of the pose that feeds the monocular 3D (same engine, same refined foot logic, pole scale for its 5 mm floor). <code>foot_events_source</code> says <code>keypoints (2D MediaPipe feet of the monocular input)</code>. The CoM height still comes from the metric 3D pose.</li>
+</ul>
+<h2 id="command-line">Command line</h2>
+<pre><code class="language-bash"># 1) calibration (GUI), or non-interactive
+uv run --no-sync python -m vaila.cmj_video calibrate -i calibration_video.mp4
+uv run --no-sync python -m vaila.cmj_calibration -i calibration_video.mp4 \
+    --points "320,1010;321,760;322,510;323,260" --heights "0,0.25,0.5,0.75" --frame 20
+
+# 2) analyse every jump video of the folder (the calibration TOML sits next to the videos)
+uv run --no-sync python -m vaila.cmj_video run -i /path/to/jumps
+uv run --no-sync python -m vaila.cmj_video run -i /path/to/jumps --calib vaila_cmj_calibration.toml \
+    -o /path/to/out --backend sapiens2 --contacts sam3 --depth-check report --default-mass 30
+
+# 3) expert diagnostic: tabulate methods side by side (it never picks one for you)
+uv run --no-sync python -m vaila.cmj_video compare -i /path/to/jumps \
+    --backends mediapipe,yolo26depth,sapiens2 --contacts keypoints,sam3 \
+    --scales vertical_reference,vertical_reference+depth
+
+# the same through the jump tool: data type 5
+uv run --no-sync python vaila/vaila_and_jump.py -d 5 -i /path/to/jumps -c vaila_cmj_calibration.toml -o out</code></pre>
+<h3 id="cmjvideo-run"><code>cmj_video run</code></h3>
+<table>
+<thead>
+<tr><th>Flag</th><th>Meaning</th></tr>
+</thead>
+<tbody>
+<tr><td><code>-i, --input</code></td><td>folder with the jump videos (<code>.mp4</code>, <code>.mov</code>, <code>.avi</code>)</td></tr>
+<tr><td><code>--calib</code></td><td>calibration TOML (default <code>&lt;folder&gt;/vaila_cmj_calibration.toml</code>)</td></tr>
+<tr><td><code>-o, --output</code></td><td>parent of the <code>processed_cmj_video_*</code> folder</td></tr>
+<tr><td><code>--default-mass</code></td><td>body mass in kg when a sheet has none (the heights do not depend on it, the engine requires it for power)</td></tr>
+<tr><td><code>--backend</code></td><td><code>mediapipe</code>, <code>yolo26depth</code>, <code>sam3d</code>, <code>sapiens2</code>, <code>yolo3d_mono</code></td></tr>
+<tr><td><code>--contacts</code></td><td><code>keypoints</code> or <code>sam3</code></td></tr>
+<tr><td><code>--depth-check</code></td><td><code>off</code>, <code>report</code> or <code>apply</code> (see <a href="#depth-plane-check">Depth plane check</a>)</td></tr>
+<tr><td><code>--no-cache</code></td><td>recompute pose, silhouette and depth results</td></tr>
+<tr><td><code>--pose-cache-dir DIR</code></td><td>import precomputed poses <code>&lt;DIR&gt;/&lt;key&gt;/&lt;backend&gt;_mp33.csv</code> and <code>&lt;DIR&gt;/&lt;key&gt;/silhouette.csv</code> (the row count must equal the cropped video frame count)</td></tr>
+<tr><td><code>--focal-px PX</code>, <code>--intrinsics-toml TOML</code>, <code>--focal-from-pole</code></td><td>focal length for <code>yolo3d_mono</code> (see <a href="#monocular-3d-needs-a-real-focal-length">Monocular 3D needs a real focal length</a>); also accepted by <code>compare</code></td></tr>
+<tr><td><code>--full-size WxH</code></td><td>size of the uncropped video, for the principal point of <code>yolo3d_mono</code> when the jump videos are already cropped</td></tr>
+<tr><td><code>--mp-config PATH</code></td><td>a markerless 2D TOML replacing the per-frame MediaPipe configuration; this runs the markerless batch in <strong>video mode</strong> (see <a href="#validation">Validation</a>)</td></tr>
+</tbody>
+</table>
+<p>Poses are cached per method <strong>and</strong> configuration: a pose made with another configuration is never reused.</p>
+<h3 id="cmjvideo-compare-expert-diagnostic"><code>cmj_video compare</code> (expert diagnostic)</h3>
+<p>Same input flags, plus <code>--backends</code>, <code>--contacts</code> and <code>--scales</code> as comma lists and <code>--full-rendering</code> (keep every figure of the engine for each combination; slow). It tabulates, per method, the CoM height, the flight-time height, their difference, the gravity QC and the runtime in <code>cmj_backend_comparison.csv/.html</code> and <code>cmj_backend_summary.csv</code>. It only tabulates: <strong>no method is picked for you</strong>. <code>--scales shank</code> is there for comparison only.</p>
+<h3 id="cmjcalibration-non-interactive"><code>cmj_calibration</code> (non-interactive)</h3>
+<table>
+<thead>
+<tr><th>Flag</th><th>Meaning</th></tr>
+</thead>
+<tbody>
+<tr><td><code>-i, --input</code></td><td>calibration video</td></tr>
+<tr><td><code>-o, --output</code></td><td>output TOML (default next to the video)</td></tr>
+<tr><td><code>--points "x1,y1;x2,y2[;...]"</code></td><td>marks in video pixels</td></tr>
+<tr><td><code>--distance</code></td><td>real distance P1→P2 in metres (2 marks)</td></tr>
+<tr><td><code>--heights "0,0.5,1.0"</code></td><td>height of each mark above P1 (3 or more marks)</td></tr>
+<tr><td><code>--frame</code></td><td>frame index (default: the middle frame)</td></tr>
+<tr><td><code>--no-floor</code></td><td>P1 is not the pole tip on the floor</td></tr>
+<tr><td><code>--fps</code></td><td>override the frame rate stored in the TOML</td></tr>
+<tr><td><code>--show TOML</code></td><td>print a saved calibration and exit</td></tr>
+</tbody>
+</table>
+<h2 id="athlete-data">Athlete data</h2>
+<p>Mass, frame rate and stature are read from the video folder, from the first of these that has the athlete: <code>fichas_atletas.csv</code> / <code>athletes.csv</code>, <code>fichas_atletas.json</code>, or <code>&lt;video stem&gt;.json</code>.</p>
+<ul>
+<li><strong>Matching, in this order:</strong> (a) the exact video stem; (b) the stem without <i>vailá</i> suffixes (<code>_crop_X_Y_W_H_Sx</code>, <code>_roi</code>); (c) the unique sheet key that is a prefix of the stem. If several keys are prefixes, the match is ambiguous: no match and a warning. The match is also found by <code>video_mp4</code> or <code>sample_id</code>.</li>
+<li>The matched key (<code>athlete_key</code>) and where the mass came from (<code>mass_source</code>: <code>sheet:exact|stripped|prefix</code>, <code>default</code> or <code>none</code>) are stored; the sheet key is the athlete name in the reports.</li>
+<li><strong>Only</strong> these fields are read: <code>mass_kg</code> (or <code>massa_corporal_kg</code>), <code>fps</code> (or <code>video_fps</code>), stature, the video size (<code>video_largura_px</code> / <code>video_altura_px</code>, used only for the camera principal point of the monocular method) and the calibration video name. No other field of the sheets is read or copied to any output.</li>
+</ul>
+<p>Without a mass, pass <code>--default-mass</code>.</p>
+<h2 id="checks-never-used-to-change-the-result">Checks (never used to change the result)</h2>
+<ul>
+<li><strong>Flight-time height</strong> <code>g·T²/8</code>, from the foot events (keypoints, or the SAM 3 silhouette when you choose <code>--contacts sam3</code>). The report shows it next to the CoM height with the difference in cm.</li>
+<li><strong>Gravity QC.</strong> The CoM parabola during flight gives a measured <i>g</i>. It is compared with the <strong>fixed</strong> 9.81 m/s². This is QC only: <i>g</i> is never changed and the scale is never refitted from it.</li>
+<li>Pole calibration residual (mm) and pole angle, in the calibration TOML.</li>
+</ul>
+<h3 id="depth-plane-check">Depth plane check</h3>
+<p><code>--depth-check report</code> records the ratio of the floor depths (YOLO26 depth) at the athlete's heel row and at the pole base row, in the same frame, so the model's absolute scale cancels. It is only written to the report. <code>--depth-check apply</code> is an <strong>explicit opt-in</strong> that multiplies the pole scale (m/px) by that ratio. It is never the default.</p>
+<h2 id="outputs">Outputs</h2>
+<p><code>processed_cmj_video_&lt;timestamp&gt;/</code>:</p>
+<ul>
+<li><code>cmj_video_report.html</code>: one row per athlete (height, flight-time check, difference in cm, gravity QC);</li>
+<li><code>cmj_video_results.csv</code>: the same rows as a table;</li>
+<li>the team report of the folder (same as the <i>Team Batch</i> mode);</li>
+<li>one folder per trial with the individual jump report and plots;</li>
+<li><code>cmj_video_settings.toml</code>: every choice of the run;</li>
+<li>a copy of the calibration TOML;</li>
+<li>with <code>compare</code>: <code>cmj_backend_comparison.csv/.html</code> and <code>cmj_backend_summary.csv</code>.</li>
+</ul>
+<h2 id="validation">Validation</h2>
+<p>Verified on a real dataset (4 children, 119.88 fps, fixed frontal camera, pole 1.697 m):</p>
+<ul>
+<li>With the pole scale, the CoM height and the flight-time height agreed within <strong>1.3 cm</strong> (MediaPipe per frame) and about <strong>0.5 cm</strong> (Sapiens2, SAM 3D Body). The measured <i>g</i> was <strong>91–101 %</strong> of 9.81 m/s².</li>
+<li>The old shank-length scale (0.40 m) gave a median |<i>g</i><sub>measured</sub>/9.81 − 1| between <strong>0.28 and 0.40</strong> (28–40 % off) depending on the method, against <strong>0.02–0.05</strong> with the pole. These trials are flagged by the gravity QC.</li>
+<li><strong>Take-off and landing events.</strong> The toe keypoints (<code>foot_index</code>) and the SAM 3 silhouette agree within ±2 frames. Heel and ankle keypoints give flights <strong>70–100 ms too long</strong>.</li>
+<li><strong>MediaPipe video mode attenuates the flight.</strong> The temporal smoothing of the video mode flattened the flight parabola (<i>g</i> about 79 % of 9.81). This is why the CMJ uses one independent detection per frame (IMAGE mode).</li>
+<li><strong>Known limitation of the Markerless 2D tool.</strong> The options <code>apply_filtering</code>, <code>static_image_mode</code> and the <code>[scientific_robustness]</code> table are stored by the GUI and the TOML but are <strong>not read</strong> by <code>process_video</code>, which always runs in video mode. That is why <code>--mp-config</code> (markerless batch) does not remove the attenuation.</li>
+<li><strong>Not yet established:</strong> accuracy against a force platform or a jump mat; other cameras, athletes and heights; the monocular 3D method with a real focal length on more than this dataset.</li>
+</ul>
+<h2 id="see-also">See also</h2>
+<ul>
+<li><a href="vaila_and_jump.html">vaila_and_jump</a>: the jump engine, modes 1–4, <code>[jump_context] scale_method</code> and <code>[jump_phase] foot_event_refine</code>.</li>
+<li><a href="vaila_and_jump_help.html">vaila_and_jump_help</a>: the user guide of the jump tool.</li>
+<li><a href="yolo_depth3d.html">yolo_depth3d</a>: monocular 3D from video.</li>
+<li><a href="chessboard_calib.html">chessboard_calib</a>: camera intrinsics for the monocular method.</li>
+<li><a href="../../docs/cmj_pods.md">CMJ PODS dictionary</a>.</li>
+</ul>
+<div class="footer">
+    <p>Version 0.4.19 · Updated 02 December 2026 · License AGPL-3.0</p>
+    <p>Part of <i>vailá</i> - Multimodal Toolbox</p>
+    <p><a href="https://github.com/vaila-multimodaltoolbox/vaila">GitHub Repository</a></p>
+</div>
+</div>
+</body>
+</html>

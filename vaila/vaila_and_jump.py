@@ -6,8 +6,8 @@ Author: Prof. Paulo R. P. Santiago
 Email: paulosantiago@usp.br
 GitHub: https://github.com/vaila-multimodaltoolbox/vaila
 Creation Date: 24 Oct 2024
-Update Date: 14 September 2026
-Version: 0.3.141
+Update Date: 01 December 2026
+Version: 0.4.19
 Python Version: 3.12.14
 
 Description:
@@ -30,6 +30,17 @@ Features:
   - Processes MediaPipe (in vailá) pose estimation data:
     - Automatically inverts y-coordinates for proper biomechanical analysis
     - Converts normalized coordinates to meters using shank length as reference
+      (``scale_method = "shank"``, default), OR with a vertical reference
+      (``scale_method = "vertical_reference"``): a calibration video of a pole of known
+      length gives metres per pixel; coordinates may be normalized or pixels and the
+      shank length becomes optional. The gravity check during flight validates the scale.
+    - Uses a precomputed CoM (columns ``cg_x``/``cg_y``, e.g. from a 3D body model) when
+      present, otherwise the 2D Winter (2009) segment model (``com_model`` in the results)
+    - Foot take-off/landing: the robust 2 cm crossing is refined to
+      baseline + max(5 mm, 3*1.4826*MAD) (``foot_event_refine``, default true) so flight
+      time and the take-off referenced CoM rise are not under-estimated by ~2 cm; the raw
+      crossings stay in the ``*_thr2cm`` result keys. External foot events (e.g. from a
+      silhouette detector) can override the keypoint ones (``foot_events``).
     - Calculates center of gravity (CG) position for accurate jump height
 - Calculates various metrics for each jump:
   - Force
@@ -58,8 +69,21 @@ Dependencies:
 Usage:
 ------
 - GUI: Run with no arguments or --gui; select directory and data type (1=Time of Flight,
-  2=Jump Height, 3=MediaPipe, 4=Team Batch).
+  2=Jump Height, 3=MediaPipe, 4=Team Batch, 5=Video + vertical reference).
 - CLI: Use -i (input), -o (output dir), -d (data type). For mode 3 (MediaPipe), also pass -c (config TOML).
+- Python: ``process_mediapipe_data(csv, out_dir, context={"mass_kg", "fps"}, scale=<vertical
+  reference dict or object with to_scale_dict()>, coords="normalized" | "pixel" | "metric",
+  foot_events={"takeoff_frame", "landing_frame", "source"})``.
+
+Config (``[jump_context]``): ``mass_kg``, ``fps``, ``shank_length_m`` and optionally
+``scale_method = "shank" | "vertical_reference"`` (``calibration_toml`` defaults to
+``vaila_cmj_calibration.toml`` next to the data), ``image_width_px``/``image_height_px``.
+``[jump_phase]`` gains ``foot_event_refine = true``.
+``coords="metric"`` (metres, y up, e.g. the monocular depth network of ``cmj_ai.py``) skips every
+scaling; ``scale={"source": "monocular_depth", ...}`` only records where the metres come from.
+
+Mode 5 (Video + vertical reference): lazily runs ``vaila/cmj_video.py`` (calibration video
+with a pole + AI pose on the jump videos); CLI ``-d 5 -i <video dir> [-o out] [-c calib.toml]``.
 
 Team Batch (mode 4):
   Point -i at a MAIN directory whose subfolders are athlete/collection folders.
@@ -74,8 +98,9 @@ Arguments:
                  main directory of athlete folders (mode 4).
   -c, --config   Path to vaila_and_jump_config.toml (required for mode 3).
   -o, --output   Output directory (optional; default: next to input, timestamped).
-  -d, --data-type  1=Time of Flight, 2=Jump Height, 3=MediaPipe, 4=Team Batch
-                 (default: 3 when -i and -c given).
+  -d, --data-type  1=Time of Flight, 2=Jump Height, 3=MediaPipe, 4=Team Batch,
+                 5=Video + vertical reference (-i video directory, optional -c
+                 calibration TOML; default: 3 when -i and -c given).
   --batch        Shortcut for -d 4 (team batch over subfolders of -i).
   --gui          Force GUI mode.
 
@@ -166,6 +191,7 @@ import webbrowser
 from datetime import datetime
 from pathlib import Path
 from tkinter import Tk, filedialog, messagebox, simpledialog
+from typing import Any
 
 import matplotlib.pyplot as plt
 import numpy as np
@@ -229,7 +255,7 @@ def _display_path(path: object) -> str:
 # -----------------------
 # Jump context management
 # -----------------------
-_JUMP_CONTEXT: dict[str, float] | None = None
+_JUMP_CONTEXT: dict[str, Any] | None = None
 
 
 def _dialog_parent() -> tuple[tk.Misc, bool]:
@@ -305,16 +331,52 @@ def _ask_locale_float(
     return dialog.result
 
 
-def _jump_context_from_cfg(cfg: dict) -> dict[str, float] | None:
+SCALE_METHODS = ("shank", "vertical_reference")
+DEFAULT_CALIBRATION_TOML = "vaila_cmj_calibration.toml"
+
+
+def _jump_context_from_cfg(cfg: dict) -> dict[str, Any] | None:
+    """Parse the ``[jump_context]`` table.
+
+    ``scale_method = "shank"`` (default) requires mass, fps and shank length and
+    returns exactly ``{"mass_kg", "fps", "shank_length_m"}`` (plus the optional
+    ``image_width_px``/``image_height_px`` pair when both are given).
+    ``scale_method = "vertical_reference"`` requires only mass and fps; the shank
+    length is optional and ``calibration_toml`` defaults to
+    ``vaila_cmj_calibration.toml`` next to the data.
+    """
     try:
         mass = _parse_locale_float(cfg.get("mass_kg", 0))
         fps = _parse_locale_float(cfg.get("fps", 0))
         shank = _parse_locale_float(cfg.get("shank_length_m", 0.0))
     except (TypeError, ValueError):
         return None
-    if mass > 0 and fps > 0 and shank > 0:
-        return {"mass_kg": mass, "fps": fps, "shank_length_m": shank}
-    return None
+    method = str(cfg.get("scale_method", "shank") or "shank").strip().lower()
+    if method not in SCALE_METHODS:
+        return None
+    if not (mass > 0 and fps > 0):
+        return None
+    ctx: dict[str, Any] = {"mass_kg": mass, "fps": fps}
+    if method == "shank":
+        if shank <= 0:
+            return None
+        ctx["shank_length_m"] = shank
+    else:
+        ctx["scale_method"] = "vertical_reference"
+        if shank > 0:
+            ctx["shank_length_m"] = shank
+        ctx["calibration_toml"] = str(cfg.get("calibration_toml") or DEFAULT_CALIBRATION_TOML)
+    # Optional frame size: lets the shank scale be measured in pixel units so a
+    # non-square frame (e.g. 1920x1080) does not distort the normalized shank length.
+    try:
+        width = _parse_locale_float(cfg.get("image_width_px", 0))
+        height = _parse_locale_float(cfg.get("image_height_px", 0))
+    except (TypeError, ValueError):
+        width = height = 0.0
+    if width > 0 and height > 0:
+        ctx["image_width_px"] = width
+        ctx["image_height_px"] = height
+    return ctx
 
 
 def _open_jump_help() -> None:
@@ -336,7 +398,7 @@ def _open_jump_help() -> None:
 
 def _load_jump_context_from_toml(
     base_dir: Path | None = None,
-) -> dict[str, float] | None:
+) -> dict[str, Any] | None:
     """Try to load vaila_and_jump_config.toml (prefer the data directory)."""
     search_paths = []
     if base_dir is not None:
@@ -366,7 +428,7 @@ def _load_jump_context_from_toml(
     return None
 
 
-def _load_jump_context_from_file(config_path: str | Path) -> dict[str, float] | None:
+def _load_jump_context_from_file(config_path: str | Path) -> dict[str, Any] | None:
     """Load jump context from an explicit TOML config file path (for CLI)."""
     p = Path(config_path)
     if not p.exists():
@@ -386,7 +448,7 @@ def _load_jump_context_from_file(config_path: str | Path) -> dict[str, float] | 
     return None
 
 
-def _save_jump_context_template(dest: Path, ctx: dict[str, float]) -> None:
+def _save_jump_context_template(dest: Path, ctx: dict[str, Any]) -> None:
     content = (
         "# ================================================\n"
         "# vaila_and_jump configuration (per-folder)\n"
@@ -398,6 +460,9 @@ def _save_jump_context_template(dest: Path, ctx: dict[str, float]) -> None:
         "# - mass_kg: Subject mass in kilograms (e.g., 75.0)\n"
         "# - fps: Video frame rate (Hz). Use CAPTURE FPS for slow-motion (e.g., 240)\n"
         "# - shank_length_m: Estimated shank length (m), used to scale to meters\n"
+        '# - scale_method: "shank" (default) or "vertical_reference" (calibration video\n'
+        "#   with a vertical rod; then shank_length_m is optional and calibration_toml\n"
+        '#   defaults to "vaila_cmj_calibration.toml" next to the data)\n'
         "#\n"
         "# Optional (informative) fields you may add under [notes]:\n"
         "# [notes]\n"
@@ -417,6 +482,8 @@ def _save_jump_context_template(dest: Path, ctx: dict[str, float]) -> None:
         "phase_smoothing_window_s = 0.06\n"
         "baseline_tolerance_m = 0.02\n"
         "anchor_events_to_com_peak = true\n"
+        "# Refine the 2 cm foot take-off/landing crossings to a noise-based threshold.\n"
+        "foot_event_refine = true\n"
     )
     content += "# PODS onset: persistent downward filtered CoM; baseline must be quiet.\n"
     content += "".join(f"{key} = {value}\n" for key, value in PODS_DEFAULTS.items())
@@ -425,7 +492,7 @@ def _save_jump_context_template(dest: Path, ctx: dict[str, float]) -> None:
 
 def _get_or_ask_jump_context(
     base_dir: Path | None = None,
-) -> dict[str, float] | None:
+) -> dict[str, Any] | None:
     global _JUMP_CONTEXT
     if _JUMP_CONTEXT is not None:
         return _JUMP_CONTEXT
@@ -433,8 +500,10 @@ def _get_or_ask_jump_context(
     ctx = _load_jump_context_from_toml(base_dir=base_dir)
     if ctx:
         _JUMP_CONTEXT = ctx
+        shank_text = f"{ctx['shank_length_m']} m" if ctx.get("shank_length_m") else "not used"
         print(
-            f"Loaded jump context from TOML: mass={ctx['mass_kg']} kg, fps={ctx['fps']}, shank={ctx['shank_length_m']} m"
+            f"Loaded jump context from TOML: mass={ctx['mass_kg']} kg, fps={ctx['fps']}, "
+            f"shank={shank_text}, scale_method={ctx.get('scale_method', 'shank')}"
         )
         return _JUMP_CONTEXT
     # Ask once via dialogs
@@ -634,6 +703,7 @@ _DEFAULT_JUMP_PHASE_OPTIONS: dict[str, float | bool] = {
     "phase_smoothing_window_s": 0.06,
     "baseline_tolerance_m": 0.02,
     "anchor_events_to_com_peak": True,
+    "foot_event_refine": True,
 }
 
 
@@ -663,6 +733,9 @@ def _jump_phase_options_from_cfg(cfg: dict | None) -> dict[str, float | bool]:
     )
     opts["anchor_events_to_com_peak"] = _parse_config_bool(
         cfg.get("anchor_events_to_com_peak"), bool(opts["anchor_events_to_com_peak"])
+    )
+    opts["foot_event_refine"] = _parse_config_bool(
+        cfg.get("foot_event_refine"), bool(opts["foot_event_refine"])
     )
 
     numeric_keys = (
@@ -984,7 +1057,9 @@ def _gravity_consistency_check(
     return result
 
 
-def _cmj_height_quality_check(phase_results: dict, fps: float) -> dict[str, object]:
+def _cmj_height_quality_check(
+    phase_results: dict, fps: float, scale_method: str = "shank"
+) -> dict[str, object]:
     """Flag implausible CMJ heights and prefer foot-contact flight time when useful."""
     cg_height = _as_float_or_none(phase_results.get("height_cg_method_m"))
 
@@ -1116,9 +1191,15 @@ def _cmj_height_quality_check(phase_results: dict, fps: float) -> dict[str, obje
         if foot_height is not None and foot_height > CMJ_HEIGHT_REVIEW_THRESHOLD_M:
             note_parts.append("Foot-contact correction is also above 0.80 m; keep manual review.")
         else:
-            note_parts.append(
-                "Foot-contact correction unavailable; check scale, FPS, shank_length_m, and trial crop."
-            )
+            if scale_method == "vertical_reference":
+                note_parts.append(
+                    "Foot-contact correction unavailable; check FPS and the "
+                    "vertical-reference calibration, and the trial crop."
+                )
+            else:
+                note_parts.append(
+                    "Foot-contact correction unavailable; check scale, FPS, shank_length_m, and trial crop."
+                )
 
     recommended_status, _recommended_note = _cmj_height_status(recommended)
     return {
@@ -1169,6 +1250,86 @@ def calculate_baseline(data, n_frames=10):
     return feet_baseline, cg_y_baseline
 
 
+FOOT_EVENT_RAW_TOLERANCE_M = 0.02
+FOOT_EVENT_MIN_TOLERANCE_M = 0.005
+
+
+def _refine_foot_events(
+    foot: np.ndarray,
+    *,
+    takeoff_pos: int | None,
+    landing_pos: int | None,
+    lower_bound: int,
+    feet_baseline: float,
+    raw_threshold: float,
+    baseline_start: int,
+    baseline_end: int,
+) -> dict[str, Any]:
+    """Refine the 2 cm foot crossings of ONE foot to a noise-based threshold.
+
+    The threshold is ``baseline + max(5 mm, 3 * 1.4826 * MAD)`` where baseline and
+    MAD come from the foot height in the standing window ``[baseline_start,
+    baseline_end)`` (never above the raw 2 cm threshold, so the refinement can only
+    move events outwards, to the real take-off / touch-down).
+
+    * take-off: walk BACK from the crossing while the previous frame is still above
+      the threshold; the result is the first airborne frame ``a``.
+    * landing: walk FORWARD from the crossing to the first frame at or below the
+      threshold; the result is the first frame back in contact ``c``.
+
+    Flight time is then ``(c - a) / fps``, unbiased to within one frame.
+
+    ``takeoff_pos_frac`` is the sub-frame foot-off position: the foot height of the
+    first airborne frame is extrapolated back to the baseline with the slope to the
+    next frame (clipped to the frame before ``a``), i.e. the instant the foot left
+    the floor, used to read the CoM there.
+    """
+    n = len(foot)
+    start = max(0, min(int(baseline_start), n - 1))
+    end = max(start + 1, min(int(baseline_end), n))
+    window = foot[start:end]
+    window = window[np.isfinite(window)]
+    if len(window) >= 3:
+        own_baseline = float(np.median(window))
+        mad = float(np.median(np.abs(window - own_baseline)))
+        noise_tol = 3.0 * 1.4826 * mad
+    else:
+        own_baseline = float(feet_baseline)
+        noise_tol = 0.0
+    tolerance = max(FOOT_EVENT_MIN_TOLERANCE_M, noise_tol)
+    # The raw detector compares against ``feet_baseline`` (mean of both feet); keep the
+    # refined threshold below it so the refinement never moves an event inwards.
+    threshold = min(own_baseline + tolerance, raw_threshold)
+    out: dict[str, Any] = {
+        "takeoff_pos": takeoff_pos,
+        "takeoff_pos_frac": float(takeoff_pos) if takeoff_pos is not None else None,
+        "landing_pos": landing_pos,
+        "tolerance_m": float(tolerance),
+        "threshold": float(threshold),
+    }
+
+    if takeoff_pos is not None and 0 <= takeoff_pos < n:
+        j = int(takeoff_pos)
+        low = max(0, int(lower_bound))
+        while j - 1 >= low and np.isfinite(foot[j - 1]) and foot[j - 1] > threshold:
+            j -= 1
+        out["takeoff_pos"] = j
+        frac = j - 0.5
+        if j + 1 < n and np.isfinite(foot[j]) and np.isfinite(foot[j + 1]):
+            slope = float(foot[j + 1] - foot[j])
+            if slope > 0:
+                frac = j - (float(foot[j]) - own_baseline) / slope
+        out["takeoff_pos_frac"] = float(min(max(frac, j - 1.0), float(j)))
+
+    if landing_pos is not None and 0 <= landing_pos < n:
+        j = int(landing_pos)
+        while j < n and np.isfinite(foot[j]) and foot[j] > threshold:
+            j += 1
+        if j < n and np.isfinite(foot[j]):
+            out["landing_pos"] = j
+    return out
+
+
 def identify_jump_phases(
     data,
     feet_baseline,
@@ -1178,6 +1339,10 @@ def identify_jump_phases(
     smooth_window_s=0.06,
     baseline_tolerance_m=0.02,
     anchor_events_to_com_peak=True,
+    foot_event_refine=True,
+    baseline_start_frame=10,
+    baseline_end_frame=20,
+    foot_events=None,
 ):
     """
     Robust CMJ phase identification with the CoM peak as an anatomical anchor.
@@ -1185,6 +1350,25 @@ def identify_jump_phases(
     The CG peak is found first. Propulsion start (deepest countermovement) and
     takeoff are then searched before or at that peak, so landing oscillations or
     late tracking artifacts cannot be misclassified as propulsion/ascent.
+
+    Foot events. The robust detector is a 2 cm crossing of the foot-marker height
+    above its standing baseline (first frame above it = take-off crossing, first
+    post-peak frame back below it = landing crossing). The foot spends a few frames
+    in the first/last 2 cm of the flight, so the raw crossings detect take-off late
+    and landing early and under-estimate both flight time and the take-off
+    referenced CoM rise (~2 cm for a 0.2 m jump). With ``foot_event_refine`` the
+    crossings are refined to ``baseline + max(5 mm, 3*1.4826*MAD)`` (MAD of the foot
+    height in the standing-baseline window, frames ``baseline_start_frame`` to
+    ``baseline_end_frame``): take-off = first airborne frame (the walk-back from the
+    crossing stops at the first frame above that threshold) and landing = first
+    frame back in contact (the walk-forward from the crossing stops at the first
+    frame at or below it), so flight time = (landing - take-off) / fps. The raw
+    crossings are kept in the ``*_thr2cm`` keys.
+
+    ``foot_events`` ({"takeoff_frame", "landing_frame", "source"}) overrides the
+    keypoint foot events (e.g. from a silhouette detector) with the same semantics:
+    take-off = first airborne frame, landing = first frame back in contact. The
+    keypoint-derived frames stay in the ``*_keypoints`` keys.
     """
     empty_result = {
         "propulsion_start_frame": 0,
@@ -1340,15 +1524,12 @@ def identify_jump_phases(
         if not right_landing_candidates.empty:
             right_landing_idx = int(right_landing_candidates.index[0])
 
-    # --- Take-off referenced CoM jump height -------------------------------
-    # `height_cg_method_m` is the peak CoM rise above the STANDING reference.
-    # That is not the jump height: at foot-off the CoM is already well above
-    # standing height (full hip/knee extension, ankle plantarflexion, arm swing),
-    # so the standing-referenced peak overestimates the jump by that rise. The
-    # flight-phase height is the rise of the CoM AFTER the feet leave the ground:
-    #     h_flight = y_peak - y_takeoff
-    # This is the value that is comparable with the flight-time estimate
-    # g*t^2/8 and with force-plate impulse-momentum heights.
+    # Raw 2 cm crossings, kept whatever the refinement does.
+    left_takeoff_thr2cm = left_takeoff_idx
+    right_takeoff_thr2cm = right_takeoff_idx
+    left_landing_thr2cm = left_landing_idx
+    right_landing_thr2cm = right_landing_idx
+
     def _pos_of(frame_label):
         if frame_label is None:
             return None
@@ -1358,11 +1539,87 @@ def identify_jump_phases(
             return None
         return pos if isinstance(pos, (int, np.integer)) else None
 
+    # Sub-frame foot-off position (in sample positions) of each foot, set by the
+    # refinement; used to read the CoM at the instant the foot leaves the floor.
+    foot_off_pos_frac: dict[str, float] = {}
+    foot_event_tolerance = FOOT_EVENT_RAW_TOLERANCE_M
+    if foot_event_refine:
+        tolerances: list[float] = []
+        for side in ("left", "right"):
+            col = f"{side}_foot_index_y_m"
+            if col not in data.columns:
+                continue
+            foot_values = pd.to_numeric(data[col], errors="coerce").to_numpy(dtype=float)
+            refined = _refine_foot_events(
+                foot_values,
+                takeoff_pos=_pos_of(left_takeoff_idx if side == "left" else right_takeoff_idx),
+                landing_pos=_pos_of(left_landing_idx if side == "left" else right_landing_idx),
+                lower_bound=max(0, min(squat_pos, n_samples - 1)),
+                feet_baseline=float(feet_baseline),
+                raw_threshold=float(foot_threshold),
+                baseline_start=int(baseline_start_frame),
+                baseline_end=int(baseline_end_frame),
+            )
+            tolerances.append(refined["tolerance_m"])
+            if refined["takeoff_pos"] is not None:
+                label = int(data.index[refined["takeoff_pos"]])
+                if side == "left":
+                    left_takeoff_idx = label
+                else:
+                    right_takeoff_idx = label
+                foot_off_pos_frac[side] = refined["takeoff_pos_frac"]
+            if refined["landing_pos"] is not None:
+                label = int(data.index[refined["landing_pos"]])
+                if side == "left":
+                    left_landing_idx = label
+                else:
+                    right_landing_idx = label
+        if tolerances:
+            foot_event_tolerance = float(max(tolerances))
+
+    left_takeoff_keypoints = left_takeoff_idx
+    right_takeoff_keypoints = right_takeoff_idx
+    left_landing_keypoints = left_landing_idx
+    right_landing_keypoints = right_landing_idx
+
+    foot_event_source = "keypoints"
+    foot_events_override = False
+    if isinstance(foot_events, dict):
+        to_frame = _as_int_or_none(foot_events.get("takeoff_frame"))
+        ld_frame = _as_int_or_none(foot_events.get("landing_frame"))
+        if to_frame is not None and ld_frame is not None and ld_frame > to_frame:
+            left_takeoff_idx = right_takeoff_idx = to_frame
+            left_landing_idx = right_landing_idx = ld_frame
+            foot_event_source = str(foot_events.get("source") or "external")
+            foot_events_override = True
+            foot_off_pos_frac = {}
+
+    # --- Take-off referenced CoM jump height -------------------------------
+    # `height_cg_method_m` is the peak CoM rise above the STANDING reference.
+    # That is not the jump height: at foot-off the CoM is already well above
+    # standing height (full hip/knee extension, ankle plantarflexion, arm swing),
+    # so the standing-referenced peak overestimates the jump by that rise. The
+    # flight-phase height is the rise of the CoM AFTER the feet leave the ground:
+    #     h_flight = y_peak - y_takeoff
+    # This is the value that is comparable with the flight-time estimate
+    # g*t^2/8 and with force-plate impulse-momentum heights.
     foot_off_frame = None
+    foot_off_frame_sides: list[str] = []
     foot_off_candidates = [f for f in (left_takeoff_idx, right_takeoff_idx) if f is not None]
     if foot_off_candidates:
         # Flight starts when the LAST foot leaves the ground.
         foot_off_frame = max(foot_off_candidates)
+        foot_off_frame_sides = [
+            side
+            for side, frame in (("left", left_takeoff_idx), ("right", right_takeoff_idx))
+            if frame == foot_off_frame and side in foot_off_pos_frac
+        ]
+        if foot_off_frame_sides:
+            foot_off_frame_sides.sort(key=lambda sd: -foot_off_pos_frac[sd])
+    foot_off_thr2cm_candidates = [
+        f for f in (left_takeoff_thr2cm, right_takeoff_thr2cm) if f is not None
+    ]
+    foot_off_frame_thr2cm = max(foot_off_thr2cm_candidates) if foot_off_thr2cm_candidates else None
 
     takeoff_ref_frame = foot_off_frame if foot_off_frame is not None else takeoff_frame
     takeoff_ref_source = "last_foot_off" if foot_off_frame is not None else "com_baseline_cross"
@@ -1371,7 +1628,27 @@ def identify_jump_phases(
     height_com_takeoff_ref = None
     takeoff_ref_pos = _pos_of(takeoff_ref_frame)
     if takeoff_ref_pos is not None and 0 <= takeoff_ref_pos < n_samples:
-        value = raw_values[takeoff_ref_pos]
+        # Position (in samples) at which the CoM is read. Integer frame by default
+        # (legacy behaviour); the refined/external foot-off frame is the FIRST
+        # AIRBORNE frame, so the true foot-off lies up to one frame earlier and the
+        # CoM there is lower: use the sub-frame foot-off estimate (refinement) or
+        # half a frame before the first airborne frame (external events).
+        read_pos = float(takeoff_ref_pos)
+        if foot_off_frame is not None and foot_event_refine and foot_off_frame_sides:
+            read_pos = foot_off_pos_frac.get(foot_off_frame_sides[0], read_pos - 0.5)
+        elif foot_off_frame is not None and foot_events_override:
+            read_pos = max(0.0, read_pos - 0.5)
+        read_pos = min(max(read_pos, 0.0), float(n_samples - 1))
+        if read_pos == takeoff_ref_pos:
+            value = raw_values[takeoff_ref_pos]
+        else:
+            positions = np.arange(n_samples, dtype=float)
+            finite_cg = np.isfinite(raw_values)
+            value = (
+                float(np.interp(read_pos, positions[finite_cg], raw_values[finite_cg]))
+                if finite_cg.any()
+                else np.nan
+            )
         if np.isfinite(value):
             com_y_at_takeoff = float(value)
             if takeoff_ref_pos <= peak_pos:
@@ -1438,6 +1715,18 @@ def identify_jump_phases(
         "right_landing_time_s": (
             right_landing_idx / fps if right_landing_idx is not None else None
         ),
+        "foot_event_refine": bool(foot_event_refine),
+        "foot_event_tolerance_m": foot_event_tolerance,
+        "foot_event_source": foot_event_source,
+        "foot_off_frame_thr2cm": foot_off_frame_thr2cm,
+        "left_takeoff_frame_thr2cm": left_takeoff_thr2cm,
+        "right_takeoff_frame_thr2cm": right_takeoff_thr2cm,
+        "left_landing_frame_thr2cm": left_landing_thr2cm,
+        "right_landing_frame_thr2cm": right_landing_thr2cm,
+        "left_takeoff_frame_keypoints": left_takeoff_keypoints,
+        "right_takeoff_frame_keypoints": right_takeoff_keypoints,
+        "left_landing_frame_keypoints": left_landing_keypoints,
+        "right_landing_frame_keypoints": right_landing_keypoints,
         "phase_smoothing_window_s": smooth_window_s,
         "baseline_tolerance_m": baseline_tolerance_m,
         "phase_detection_anchored_to_peak": bool(anchor_events_to_com_peak),
@@ -3545,6 +3834,86 @@ def _gravity_qc_report_html(results: dict) -> str:
     """
 
 
+def _calibration_report_html(results: dict) -> str:
+    """Render how the pixel-to-metre scale was obtained (panel next to the gravity check)."""
+    method = str(results.get("scale_method") or "")
+    if not method:
+        return ""
+    if method == "vertical_reference":
+        mpp = _as_float_or_none(results.get("meters_per_pixel"))
+        mm_per_px = f"{mpp * 1000:.3f}" if mpp is not None else "N/A"
+        rows = [
+            (
+                "Scale method",
+                "vertical reference (calibration video)",
+                "pole of known length in the plane of motion",
+            ),
+            ("Metres per pixel", _format_optional_float(mpp, 6), "m/px"),
+            ("Millimetres per pixel", mm_per_px, "mm/px"),
+            ("Fit residual", _format_optional_float(results.get("fit_residual_mm"), 2), "mm"),
+            (
+                "Pole angle",
+                _format_optional_float(results.get("rod_angle_deg"), 2),
+                "degrees from vertical",
+            ),
+            (
+                "Calibration points",
+                results.get("calibration_n_points", "N/A"),
+                "frames/points used",
+            ),
+            ("Calibration video", results.get("calibration_video") or "N/A", ""),
+        ]
+    elif method == "monocular_depth":
+        mpp = _as_float_or_none(results.get("meters_per_pixel"))
+        focal = _as_float_or_none(results.get("scale_focal_px"))
+        rows = [
+            (
+                "Scale method",
+                "monocular depth network (not the pole)",
+                "metres come from the estimated depth of the body, not from a reference "
+                "of known length; treat as an estimate to be checked against the pole",
+            ),
+            ("Depth model", results.get("scale_depth_model") or "N/A", ""),
+            (
+                "Focal length",
+                _format_optional_float(focal, 1),
+                f"px ({results.get('scale_focal_source') or 'source not recorded'})",
+            ),
+            (
+                "Implied metres per pixel",
+                _format_optional_float(mpp, 6),
+                "m/px at the athlete (depth / focal length), for comparison with the pole",
+            ),
+        ]
+    else:
+        shank = _as_float_or_none(results.get("shank_length_m"))
+        rows = [
+            ("Scale method", "shank length", "median right-shank length, frames 5-30"),
+            ("Shank length", _format_optional_float(shank, 3), "m (operator input)"),
+            (
+                "Conversion factor",
+                _format_optional_float(results.get("conversion_factor_m_per_unit"), 6),
+                f"m per {results.get('conversion_factor_unit') or 'unit'}",
+            ),
+        ]
+    body = "".join(
+        f"<tr><td>{label}</td><td>{value}</td><td>{meaning}</td></tr>"
+        for label, value, meaning in rows
+    )
+    return f"""
+        <h2>Calibration</h2>
+        <div class="note">
+            <p>The pixel-to-metre scale used in this report. The gravity check below is
+            the independent validation of this scale: a wrong scale shows up directly as
+            a measured <em>g</em> different from 9.81 m/s&sup2;.</p>
+        </div>
+        <table>
+            <tr><th>Item</th><th>Value</th><th>Unit / Meaning</th></tr>
+            {body}
+        </table>
+    """
+
+
 def _height_methods_report_html(results: dict) -> str:
     """Side-by-side comparison of every jump-height estimate, with what each means."""
     rows = [
@@ -3907,6 +4276,7 @@ def generate_html_report(data, results, plot_files, output_dir, base_name):
         </div>
 
         {pods_report_html(results) if "mrsi_qc_status" in results else ""}
+        {_calibration_report_html(results)}
         {_gravity_qc_report_html(results)}
         {_height_methods_report_html(results)}
         {_height_qc_report_html(results)}
@@ -4279,35 +4649,245 @@ def generate_html_report(data, results, plot_files, output_dir, base_name):
     return report_path
 
 
-def process_mediapipe_data(input_file, output_dir, *, phase_options=None):
+_SCALE_REQUIRED_KEYS = ("meters_per_pixel", "video_width_px", "video_height_px")
+
+
+def _normalize_scale(scale: object) -> dict[str, Any] | None:
+    """Return the vertical-reference scale as a plain dict (or None for the shank path).
+
+    Accepts a mapping or any object with ``to_scale_dict()`` (e.g. the
+    ``VerticalCalibration`` of ``vaila/cmj_calibration.py``).
+    """
+    if scale is None:
+        return None
+    to_dict = getattr(scale, "to_scale_dict", None)
+    info = to_dict() if callable(to_dict) else scale
+    if not isinstance(info, dict):
+        raise ValueError("scale must be a mapping or provide to_scale_dict()")
+    info = dict(info)
+    missing = [k for k in _SCALE_REQUIRED_KEYS if info.get(k) in (None, "")]
+    if missing:
+        raise ValueError(f"scale is missing required keys: {', '.join(missing)}")
+    for key in _SCALE_REQUIRED_KEYS:
+        value = _as_float_or_none(info[key])
+        if value is None or value <= 0:
+            raise ValueError(f"scale[{key!r}] must be a positive number, got {info[key]!r}")
+        info[key] = value
+    info.setdefault("source", "vertical_reference")
+    return info
+
+
+def _metric_scale_info(scale: object) -> dict[str, Any]:
+    """Scale record of ``coords="metric"`` data (metres, y up, straight from a depth network).
+
+    ``scale`` may be None, a mapping or an object with ``to_scale_dict()``; it only carries
+    provenance (``source`` defaults to ``"monocular_depth"``, plus optional ``depth_model``,
+    ``focal_px``, ``focal_source``, ``meters_per_pixel`` as an implied value, ...). No number in
+    it is used to scale the data and none comes from gravity.
+    """
+    if scale is None:
+        info: dict[str, Any] = {}
+    else:
+        to_dict = getattr(scale, "to_scale_dict", None)
+        raw = to_dict() if callable(to_dict) else scale
+        if not isinstance(raw, dict):
+            raise ValueError("scale must be a mapping or provide to_scale_dict()")
+        info = dict(raw)
+    if not info.get("source"):
+        info["source"] = "monocular_depth"
+    return info
+
+
+def _load_vertical_scale_from_context(ctx: dict[str, Any], data_folder: Path) -> dict[str, Any]:
+    """Resolve the vertical-reference scale named by ``[jump_context] calibration_toml``.
+
+    Uses ``vaila/cmj_calibration.py`` (lazy dual import). Raises ``ValueError`` when the
+    calibration file or a loader is not available.
+    """
+    try:
+        from .cmj_calibration import VerticalCalibration
+    except ImportError:  # standalone execution
+        from cmj_calibration import VerticalCalibration  # ty: ignore[unresolved-import]
+
+    calib_path = Path(str(ctx.get("calibration_toml") or DEFAULT_CALIBRATION_TOML))
+    if not calib_path.is_absolute():
+        calib_path = Path(data_folder) / calib_path
+    if not calib_path.exists():
+        raise ValueError(
+            f"scale_method is 'vertical_reference' but the calibration file was not found: "
+            f"{calib_path}"
+        )
+    scale = _normalize_scale(VerticalCalibration.load_toml(calib_path))
+    assert scale is not None
+    return scale
+
+
+def _apply_vertical_reference_scale(
+    data: pd.DataFrame, scale: dict[str, Any], coords: str
+) -> pd.DataFrame:
+    """Convert landmark columns (and a provided CoM) to metres with a vertical reference.
+
+    x_m = (x_px - spot_x) * mpp ; y_m = (floor_row - y_px) * mpp (y UP, no 1-y flip).
+    ``coords == "normalized"`` first multiplies x by the video width and y by its height.
+
+    z: MediaPipe z is expressed in the same units as the normalized x (fractions of the
+    image WIDTH, hip-relative), and ``*_mp_pixel.csv`` of markerless_2d_analysis keeps
+    that raw z (only x/y are scaled to pixels). So z_m = z * video_width_px * mpp for
+    BOTH coordinate modes.
+    """
+    mpp = float(scale["meters_per_pixel"])
+    width = float(scale["video_width_px"])
+    height = float(scale["video_height_px"])
+    spot_x = _as_float_or_none(scale.get("spot_x_px"))
+    if spot_x is None:
+        spot_x = width / 2.0
+    floor_row = _as_float_or_none(scale.get("floor_row_px"))
+    if floor_row is None:
+        floor_row = height
+    out = data.copy()
+    for col in [c for c in out.columns if c.endswith("_x")]:
+        px = out[col] * width if coords == "normalized" else out[col]
+        out[col] = (px - spot_x) * mpp
+    for col in [c for c in out.columns if c.endswith("_y")]:
+        py = out[col] * height if coords == "normalized" else out[col]
+        out[col] = (floor_row - py) * mpp
+    for col in [c for c in out.columns if c.endswith("_z")]:
+        out[col] = out[col] * width * mpp
+    return out
+
+
+def process_mediapipe_data(
+    input_file,
+    output_dir,
+    *,
+    phase_options=None,
+    context=None,
+    scale=None,
+    coords="normalized",
+    foot_events=None,
+):
     """
     Process MediaPipe data and generate visualizations and report.
 
     Args:
         input_file (str): Path to the input CSV file
         output_dir (str): Path to the output directory
+        phase_options (dict, optional): ``[jump_phase]`` options (see
+            ``_jump_phase_options_from_cfg``); loaded from the data folder when None.
+        context (dict, optional): ``{"mass_kg", "fps", ["shank_length_m"]}``. When given
+            it is used as is: no prompt and the module-level context is never touched.
+        scale (dict | object, optional): None for the shank scale, or the
+            vertical-reference scale (mapping or object with ``to_scale_dict()``) with
+            keys ``meters_per_pixel``, ``video_width_px``, ``video_height_px`` and
+            optionally ``floor_row_px``, ``spot_x_px``, ``calibration_video``,
+            ``fit_residual_mm``, ``rod_angle_deg``, ``n_points``.
+        coords (str): ``"normalized"`` (0-1, MediaPipe ``*_mp_norm.csv``), ``"pixel"``
+            (``*_mp_pixel.csv``: x/y in pixels, z still in normalized-width units) or
+            ``"metric"`` (``<name>_x/_y/_z`` already in metres, y UP, x right, z depth, y = 0 at
+            the floor: nothing is scaled, ``conversion_factor`` is 1 and ``scale_method`` is
+            ``scale["source"]``, default ``"monocular_depth"``; the scale then comes from the
+            depth network, not from the pole, and gravity is only a check).
+        foot_events (dict, optional): ``{"takeoff_frame", "landing_frame", "source"}``
+            overriding the keypoint foot events; take-off = first airborne frame, landing
+            = first frame back in contact (flight time = (landing - take-off) / fps).
+
+    Columns ``cg_x``/``cg_y`` already present in the CSV (same coordinate system as the
+    keypoints, e.g. from a 3D body model) are used as the CoM instead of the Winter
+    2009 2D model.
+
+    Returns:
+        bool: True when the analysis ran, False on error (None when cancelled).
     """
     try:
         # Generate timestamp at the beginning
         timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
 
+        if coords not in ("normalized", "pixel", "metric"):
+            raise ValueError(f"coords must be 'normalized', 'pixel' or 'metric', got {coords!r}")
+        metric_input = coords == "metric"
+        scale_info = _metric_scale_info(scale) if metric_input else _normalize_scale(scale)
+
         # Load the .csv file
         data = pd.read_csv(input_file)
         base_name = os.path.splitext(os.path.basename(input_file))[0]
-
-        # Invert all y coordinates (1.0 - y) to fix orientation
-        for col in [c for c in data.columns if c.endswith("_y")]:
-            data[col] = 1.0 - data[col]
-
-        # Request mass/FPS/shank only once per batch via shared context
         data_folder = Path(input_file).parent
-        ctx = _get_or_ask_jump_context(base_dir=data_folder)
-        if ctx is None:
-            print("Cancelled by user (context).")
-            return
+
+        # Mass/FPS(/shank): an explicit context wins and is never stored globally;
+        # otherwise ask once per batch via the shared context.
+        if context is not None:
+            ctx = dict(context)
+            if not (
+                (_as_float_or_none(ctx.get("mass_kg")) or 0) > 0
+                and (_as_float_or_none(ctx.get("fps")) or 0) > 0
+            ):
+                raise ValueError("context needs mass_kg > 0 and fps > 0")
+        else:
+            ctx = _get_or_ask_jump_context(base_dir=data_folder)
+            if ctx is None:
+                print("Cancelled by user (context).")
+                return
         mass = ctx["mass_kg"]
         fps = ctx["fps"]
-        shank_length_real = ctx["shank_length_m"]
+        shank_length_real = _as_float_or_none(ctx.get("shank_length_m"))
+
+        if scale_info is None and str(ctx.get("scale_method", "shank")) == "vertical_reference":
+            scale_info = _load_vertical_scale_from_context(ctx, data_folder)
+        if metric_input:
+            assert scale_info is not None
+            scale_method = str(scale_info["source"])
+        else:
+            scale_method = "vertical_reference" if scale_info is not None else "shank"
+
+        has_provided_com = "cg_x" in data.columns and "cg_y" in data.columns
+        com_model = "provided" if has_provided_com else "winter2009_2d"
+
+        image_w = _as_float_or_none(ctx.get("image_width_px"))
+        image_h = _as_float_or_none(ctx.get("image_height_px"))
+        has_image_size = bool(image_w and image_h and image_w > 0 and image_h > 0)
+
+        if metric_input:
+            # Already metres, y up, x right, z depth (e.g. the monocular depth network):
+            # nothing to scale, nothing to flip.
+            conversion_factor = 1.0
+            conversion_unit = "m"
+            print(f"Metric input (scale source: {scale_method}); no pixel scaling applied")
+        elif scale_info is not None:
+            # Metric coordinates straight from the calibration (y up): the rest of the
+            # pipeline sees metres and a unit conversion factor.
+            data = _apply_vertical_reference_scale(data, scale_info, coords)
+            conversion_factor = 1.0
+            conversion_unit = "m"
+            print(
+                f"Vertical-reference scale: {scale_info['meters_per_pixel']:.6f} m/px "
+                f"({scale_info['meters_per_pixel'] * 1000:.3f} mm/px)"
+            )
+        else:
+            if shank_length_real is None or shank_length_real <= 0:
+                raise ValueError("shank scale needs shank_length_m in the context")
+            if coords == "pixel":
+                if not has_image_size:
+                    raise ValueError(
+                        "coords='pixel' needs a vertical-reference scale or "
+                        "image_width_px/image_height_px in the context"
+                    )
+                # Back to normalized so the legacy y flip and unit handling apply.
+                for col in [c for c in data.columns if c.endswith("_x")]:
+                    data[col] = data[col] / image_w
+                for col in [c for c in data.columns if c.endswith("_y")]:
+                    data[col] = data[col] / image_h
+            # Invert all y coordinates (1.0 - y) to fix orientation
+            for col in [c for c in data.columns if c.endswith("_y")]:
+                data[col] = 1.0 - data[col]
+            conversion_unit = "normalized"
+            if has_image_size:
+                # Measure the shank in pixel units (x*W, y*H): a normalized unit is
+                # anisotropic on a non-square frame and distorts the shank length.
+                for col in [c for c in data.columns if c.endswith(("_x", "_z"))]:
+                    data[col] = data[col] * image_w
+                for col in [c for c in data.columns if c.endswith("_y")]:
+                    data[col] = data[col] * image_h
+                conversion_unit = "px"
+
         if phase_options is None:
             phase_options = _load_jump_phase_options_from_toml(base_dir=data_folder)
         baseline_rectify_start = bool(phase_options["baseline_rectify_start"])
@@ -4316,50 +4896,61 @@ def process_mediapipe_data(input_file, output_dir, *, phase_options=None):
         phase_smoothing_window_s = float(phase_options["phase_smoothing_window_s"])
         baseline_tolerance_m = float(phase_options["baseline_tolerance_m"])
         anchor_events_to_com_peak = bool(phase_options["anchor_events_to_com_peak"])
+        foot_event_refine = bool(phase_options.get("foot_event_refine", True))
 
-        # Calculate the conversion factor for normalized pixels to meters
-        # Use keyword argument to avoid misplacing into 'knee'
-        conversion_factor = calc_fator_convert_mediapipe(
-            data,
-            shank_length_real=shank_length_real,
-        )
-        print(f"Conversion factor: {conversion_factor:.6f} m/unit")
+        if scale_info is None:
+            # Calculate the conversion factor for normalized pixels to meters
+            # Use keyword argument to avoid misplacing into 'knee'
+            conversion_factor = calc_fator_convert_mediapipe(
+                data,
+                shank_length_real=shank_length_real,
+            )
+            print(f"Conversion factor: {conversion_factor:.6f} m/{conversion_unit}")
 
         # Processing to calculate the CG (already in meters)
-        cg_x_m_list = []
-        cg_y_m_list = []
+        if has_provided_com:
+            cg_x_m_list = (data["cg_x"] * conversion_factor).tolist()
+            cg_y_m_list = (data["cg_y"] * conversion_factor).tolist()
+        else:
+            cg_x_m_list = []
+            cg_y_m_list = []
 
-        # Process in chunks to calculate the CG
-        chunk_size = 50
-        for i in range(0, len(data), chunk_size):
-            chunk = data.iloc[i : i + chunk_size]
-            for _, row in chunk.iterrows():
-                temp_df = pd.DataFrame([row])
-                # Calculate CG and store the results
-                cg_x, cg_y = calculate_cg_frame(temp_df, conversion_factor)
-                # Fix the issue of Series vs scalar
-                cg_x_m_list.append(float(cg_x.iloc[0]) if hasattr(cg_x, "iloc") else float(cg_x))
-                cg_y_m_list.append(float(cg_y.iloc[0]) if hasattr(cg_y, "iloc") else float(cg_y))
+            # Process in chunks to calculate the CG
+            chunk_size = 50
+            for i in range(0, len(data), chunk_size):
+                chunk = data.iloc[i : i + chunk_size]
+                for _, row in chunk.iterrows():
+                    temp_df = pd.DataFrame([row])
+                    # Calculate CG and store the results
+                    cg_x, cg_y = calculate_cg_frame(temp_df, conversion_factor)
+                    # Fix the issue of Series vs scalar
+                    cg_x_m_list.append(
+                        float(cg_x.iloc[0]) if hasattr(cg_x, "iloc") else float(cg_x)
+                    )
+                    cg_y_m_list.append(
+                        float(cg_y.iloc[0]) if hasattr(cg_y, "iloc") else float(cg_y)
+                    )
 
         # Add the CG columns in meters to the DataFrame
         data["cg_x_m"] = cg_x_m_list
         data["cg_y_m"] = cg_y_m_list
 
-        # Convert all coordinates to meters
+        # Convert all coordinates to meters (a provided CoM was converted above)
         cols_to_convert = {}
+        com_cols = {"cg_x", "cg_y", "cg_z"}
 
         # Convert x coordinates
-        for col in [c for c in data.columns if c.endswith("_x")]:
+        for col in [c for c in data.columns if c.endswith("_x") and c not in com_cols]:
             base_name_coord = col[:-2]
             cols_to_convert[f"{base_name_coord}_x_m"] = data[col] * conversion_factor
 
         # Convert y coordinates
-        for col in [c for c in data.columns if c.endswith("_y")]:
+        for col in [c for c in data.columns if c.endswith("_y") and c not in com_cols]:
             base_name_coord = col[:-2]
             cols_to_convert[f"{base_name_coord}_y_m"] = data[col] * conversion_factor
 
         # Convert z coordinates
-        for col in [c for c in data.columns if c.endswith("_z")]:
+        for col in [c for c in data.columns if c.endswith("_z") and c not in com_cols]:
             base_name_coord = col[:-2]
             cols_to_convert[f"{base_name_coord}_z_m"] = data[col] * conversion_factor
 
@@ -4463,8 +5054,14 @@ def process_mediapipe_data(input_file, output_dir, *, phase_options=None):
             smooth_window_s=phase_smoothing_window_s,
             baseline_tolerance_m=baseline_tolerance_m,
             anchor_events_to_com_peak=anchor_events_to_com_peak,
+            foot_event_refine=foot_event_refine,
+            baseline_start_frame=baseline_start_frame,
+            baseline_end_frame=baseline_end_frame,
+            foot_events=foot_events,
         )
-        height_qc_results = _cmj_height_quality_check(jump_phase_results, fps)
+        height_qc_results = _cmj_height_quality_check(
+            jump_phase_results, fps, scale_method=scale_method
+        )
         jump_phase_results.update(height_qc_results)
 
         # Independent scale/frame-rate check: gravity recovered from the CoM
@@ -4778,8 +5375,42 @@ def process_mediapipe_data(input_file, output_dir, *, phase_options=None):
             "com_baseline_down_frame",
             "com_above_baseline_time_s",
             "takeoff_frame_kinetic",
+            "foot_event_refine",
+            "foot_event_tolerance_m",
+            "foot_event_source",
+            "foot_off_frame_thr2cm",
+            "left_takeoff_frame_thr2cm",
+            "right_takeoff_frame_thr2cm",
+            "left_landing_frame_thr2cm",
+            "right_landing_frame_thr2cm",
+            "left_takeoff_frame_keypoints",
+            "right_takeoff_frame_keypoints",
+            "left_landing_frame_keypoints",
+            "right_landing_frame_keypoints",
         ):
             results[key] = jump_phase_results.get(key)
+
+        # Scale / calibration provenance (also feeds the "Calibration" HTML panel).
+        scale_meta = scale_info or {}
+        results["scale_method"] = scale_method
+        results["meters_per_pixel"] = _as_float_or_none(scale_meta.get("meters_per_pixel"))
+        results["conversion_factor_m_per_unit"] = (
+            float(conversion_factor) if scale_info is None else None
+        )
+        results["conversion_factor_unit"] = conversion_unit if scale_info is None else None
+        results["shank_length_m"] = shank_length_real
+        results["calibration_video"] = scale_meta.get("calibration_video")
+        results["fit_residual_mm"] = _as_float_or_none(scale_meta.get("fit_residual_mm"))
+        results["rod_angle_deg"] = _as_float_or_none(scale_meta.get("rod_angle_deg"))
+        results["calibration_n_points"] = _as_int_or_none(scale_meta.get("n_points"))
+        results["scale_source"] = scale_meta.get("source") if scale_info is not None else None
+        results["scale_depth_model"] = scale_meta.get("depth_model")
+        results["scale_focal_px"] = _as_float_or_none(scale_meta.get("focal_px"))
+        results["scale_focal_source"] = scale_meta.get("focal_source")
+        if metric_input:
+            results["conversion_factor_m_per_unit"] = 1.0
+            results["conversion_factor_unit"] = "m"
+        results["com_model"] = com_model
 
         # Collect all relevant data for the database (complete CSV)
         db_row = {
@@ -7199,6 +7830,42 @@ def vaila_and_jump():
     _prepare_dialog_parent(root, owns_root)
 
     try:
+        # The data type is asked first: mode 5 (video) does its own file dialogs.
+        data_type = simpledialog.askinteger(
+            "Select Data Type",
+            "Select the type of data in your CSV files:\n\n"
+            "1. Time of Flight Data\n"
+            "2. Jump Height Data\n"
+            "3. MediaPipe Shank Length Data\n"
+            "4. Team Batch (MediaPipe; one config TOML per athlete folder)\n"
+            "5. Video + vertical reference (calibration video, AI pose)",
+            parent=root,  # Set parent window
+            minvalue=1,
+            maxvalue=5,
+        )
+        with contextlib.suppress(Exception):
+            root.lift()
+
+        if data_type is None:
+            messagebox.showwarning("Warning", "No data type selected. Exiting.", parent=root)
+            return
+
+        if data_type == 5:
+            try:
+                try:
+                    from .cmj_video import run_cmj_video_gui
+                except ImportError:
+                    from cmj_video import run_cmj_video_gui  # ty: ignore[unresolved-import]
+            except ImportError as exc:
+                messagebox.showerror(
+                    "Video mode unavailable",
+                    f"Could not load the CMJ video module (cmj_video): {exc}",
+                    parent=root,
+                )
+                return
+            run_cmj_video_gui(root)
+            return
+
         target_dir = filedialog.askdirectory(
             title="Select the target directory containing .csv files", parent=root
         )
@@ -7207,25 +7874,6 @@ def vaila_and_jump():
 
         if not target_dir:
             messagebox.showwarning("Warning", "No target directory selected.", parent=root)
-            return
-
-        # Now with options 3 and 4!
-        data_type = simpledialog.askinteger(
-            "Select Data Type",
-            "Select the type of data in your CSV files:\n\n"
-            "1. Time of Flight Data\n"
-            "2. Jump Height Data\n"
-            "3. MediaPipe Shank Length Data\n"
-            "4. Team Batch (MediaPipe; one config TOML per athlete folder)",
-            parent=root,  # Set parent window
-            minvalue=1,
-            maxvalue=4,
-        )
-        with contextlib.suppress(Exception):
-            root.lift()
-
-        if data_type is None:
-            messagebox.showwarning("Warning", "No data type selected. Exiting.", parent=root)
             return
 
         team_report = None
@@ -7276,11 +7924,16 @@ def _run_cli_mediapipe(args):
     ctx = _load_jump_context_from_file(args.config)
     if ctx is None:
         print(f"Error: Could not load jump context from config file: {args.config}")
-        print("Expected [jump_context] with mass_kg, fps, shank_length_m.")
+        print(
+            "Expected [jump_context] with mass_kg, fps and shank_length_m "
+            '(or scale_method = "vertical_reference" with mass_kg and fps).'
+        )
         return 1
     _JUMP_CONTEXT = ctx
+    shank_text = f"{ctx['shank_length_m']} m" if ctx.get("shank_length_m") else "not used"
     print(
-        f"Loaded config: mass={ctx['mass_kg']} kg, fps={ctx['fps']}, shank={ctx['shank_length_m']} m"
+        f"Loaded config: mass={ctx['mass_kg']} kg, fps={ctx['fps']}, shank={shank_text}, "
+        f"scale_method={ctx.get('scale_method', 'shank')}"
     )
     timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
     if args.output:
@@ -7331,12 +7984,13 @@ if __name__ == "__main__":
         "-d",
         "--data-type",
         type=int,
-        choices=[1, 2, 3, 4],
+        choices=[1, 2, 3, 4, 5],
         default=None,
         help=(
             "Data type: 1=Time of Flight, 2=Jump Height, 3=MediaPipe (single CSV + -c), "
-            "4=Team batch MediaPipe (walk subfolders, one config TOML per athlete folder). "
-            "Default: 3 when -i and -c given."
+            "4=Team batch MediaPipe (walk subfolders, one config TOML per athlete folder), "
+            "5=Video + vertical reference (-i video directory, optional -c calibration TOML, "
+            "runs vaila.cmj_video). Default: 3 when -i and -c given."
         ),
     )
     parser.add_argument(
@@ -7362,7 +8016,25 @@ if __name__ == "__main__":
     if data_type is None and args.input and args.config:
         data_type = 3
 
-    if data_type == 4:
+    if data_type == 5:
+        if not args.input:
+            print("For mode 5 (video + vertical reference), provide -i (video directory).")
+            exit(1)
+        try:
+            try:
+                from . import cmj_video
+            except ImportError:
+                import cmj_video  # ty: ignore[unresolved-import]
+        except ImportError as exc:
+            print(f"Error: could not load the CMJ video module (cmj_video): {exc}")
+            exit(1)
+        cmj_argv = ["run", "-i", args.input]
+        if args.output:
+            cmj_argv += ["-o", args.output]
+        if args.config:
+            cmj_argv += ["--calib", args.config]
+        exit(cmj_video.main(cmj_argv))
+    elif data_type == 4:
         if not args.input:
             print("For mode 4 (Team batch), provide -i (main directory of athlete folders).")
             exit(1)
@@ -7400,7 +8072,8 @@ if __name__ == "__main__":
         exit(0)
     else:
         print(
-            "For CLI mode, use -d 1 (Time of Flight), -d 2 (Jump Height), or -d 3 (MediaPipe with -i and -c)."
+            "For CLI mode, use -d 1 (Time of Flight), -d 2 (Jump Height), -d 3 (MediaPipe with -i and -c), "
+            "-d 4 (team batch) or -d 5 (video + vertical reference)."
         )
         print("Use --gui to run the graphical interface.")
         exit(1)
