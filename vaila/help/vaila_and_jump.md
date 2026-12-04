@@ -6,10 +6,10 @@
 - **File:** `vaila\vaila_and_jump.py`
 - **Lines:** 7311
 - **Size:** ~150000 characters
-- **Version:** 0.3.141
+- **Version:** 0.4.19
 - **Author:** Prof. Paulo R. P. Santiago
 - **GUI Interface:** ✅ Yes
-- **Last Update:** 14 September 2026
+- **Last Update:** 02 December 2026
 
 ## 📖 Description
 
@@ -32,9 +32,47 @@ This script processes jump data from multiple .csv files in a specified director
 
 For MediaPipe data, the script automatically inverts y-coordinates (1.0 - y) to transform from screen coordinates (where y increases downward) to biomechanical coordinates (where y increases upward). This allows proper visualization and analysis of the jumping motion.
 
+### Video + vertical reference (mode 5, v0.4.19)
+
+Mode 5 measures the CMJ straight from the jump videos of a fixed camera, with the metric scale given by a striped
+pole held vertically at the jump spot (a **calibration video**) instead of the shank length. The workflow, the pose
+methods and the validation are in [cmj_video](cmj_video.md). In short:
+
+- the calibration window gives metres per pixel (`vaila_cmj_calibration.toml`);
+- every jump video is cropped to the calibration-video geometry, so pole and athlete share one pixel system;
+- **you choose the pose method** (MediaPipe per frame, YOLO26 pose + depth, SAM 3D Body, Sapiens2, monocular 3D); the tool
+  recommends none;
+- the height is the CoM rise from take-off to apex, scaled by the pole; the flight-time height `g·T²/8` is a **check**
+  next to it, and the gravity QC compares the measured *g* in flight with the fixed 9.81 m/s² (it never changes the result).
+
+### Engine changes in v0.4.19
+
+- **`[jump_context] scale_method = "shank" | "vertical_reference"`.** `shank` (default) is the old behaviour of the CSV
+  modes 1–4 and is unchanged. `vertical_reference` needs only mass and fps (the shank length becomes optional) and reads
+  `calibration_toml` (default `vaila_cmj_calibration.toml` next to the data).
+- **`process_mediapipe_data(..., scale=..., coords="normalized" | "pixel" | "metric", foot_events=...)`.** Coordinates may be
+  normalized, in pixels, or already in metres (`metric`, y up: nothing is scaled). A precomputed CoM (columns `cg_x`/`cg_y`)
+  is used when present, otherwise the 2D Winter (2009) segment model. `foot_events` overrides the keypoint take-off and
+  landing with an external detector (for example the SAM 3 silhouette).
+- **Foot-event refinement `[jump_phase] foot_event_refine = true` (default).** The old 2 cm threshold detected take-off
+  late and landing early, so both the flight-time height and the take-off-referenced CoM height were biased by about 2 cm
+  on a 0.20 m jump. The refined events walk back/forward to `baseline + max(5 mm, 3·1.4826·MAD)`. The raw crossings stay in
+  the `*_thr2cm` result keys. Set `foot_event_refine = false` to reproduce old results.
+
+```toml
+[jump_context]
+mass_kg = 30.0
+fps = 119.88
+scale_method = "vertical_reference"
+calibration_toml = "vaila_cmj_calibration.toml"
+
+[jump_phase]
+foot_event_refine = true
+```
+
 ### Features:
 
-- **Three calculation modes:**
+- **Three calculation modes (plus team batch and video, see below):**
   - Based on time of flight (calculates jump height)
   - Based on measured jump height (uses the height directly)
   - Processes MediaPipe pose estimation data:
@@ -60,7 +98,7 @@ For MediaPipe data, the script automatically inverts y-coordinates (1.0 - y) to 
   - Supports robust initial baseline rectification through optional `[jump_phase]` TOML settings
 
 - **macOS GUI handling (v0.3.47):**
-  - When launched from the main vailá GUI, reuses the existing Tk root instead of creating a second `Tk()` window.
+  - When launched from the main *vailá* GUI, reuses the existing Tk root instead of creating a second `Tk()` window.
   - Keeps directory, batch, and MediaPipe parameter dialogs movable and correctly focused on macOS.
 
 - **CMJ height quality control (v0.3.47):**
@@ -216,6 +254,7 @@ Based on "Mechanisms for Noncontact Anterior Cruciate Ligament Injury":
    - **Option 2:** Jump Height Data
    - **Option 3:** MediaPipe Shank Length Data
    - **Option 4:** Team Batch (MediaPipe; one config TOML per athlete folder)
+   - **Option 5:** Video + vertical reference (jump videos plus a calibration video of a pole; see [cmj_video](cmj_video.md))
 4. For MediaPipe data, provide:
    - Subject mass (kg)
    - Video FPS (frames per second)
@@ -231,7 +270,7 @@ Process a whole team/squad in one run, then get a consolidated report.
    - its own `vaila_and_jump_config.toml` (with `[jump_context]` mass/fps/shank), and
    - one or more MediaPipe CSV files.
 2. Run mode 4 (GUI option 4, or CLI `--batch` / `-d 4`) and select the MAIN directory.
-3. vailá walks every folder, runs the MediaPipe analysis with that folder's TOML, and
+3. *vailá* walks every folder, runs the MediaPipe analysis with that folder's TOML, and
    writes a timestamped output dir `vaila_team_jump_<timestamp>/` at the root of the MAIN
    directory containing:
    - `team_jump_results_<ts>.csv` — one row per processed jump (all athletes),
@@ -259,13 +298,14 @@ Unified arguments for all modes. Use `-d` for data type:
 - `-i` — Input: CSV file (mode 3), directory of CSVs (modes 1 and 2), or MAIN directory of athlete folders (mode 4)
 - `-c` — Config TOML (required for mode 3 MediaPipe)
 - `-o` — Output directory (optional)
-- `-d` — Data type: 1 = Time of Flight, 2 = Jump Height, 3 = MediaPipe, 4 = Team Batch
+- `-d` — Data type: 1 = Time of Flight, 2 = Jump Height, 3 = MediaPipe, 4 = Team Batch, 5 = Video + vertical reference (`-i` is the video folder, optional `-c` calibration TOML)
 - `--batch` — Shortcut for `-d 4` (team batch over subfolders of `-i`)
 - `--gui` — Force GUI mode
 
 Example (MediaPipe): `python vaila_and_jump.py -i file.csv -c config.toml -o out/ -d 3`  
 Example (batch CSV dir): `-i <dir> -o <out> -d 1` or `-d 2`  
-Example (team batch): `python vaila_and_jump.py -i <main_dir> --batch`
+Example (team batch): `python vaila_and_jump.py -i <main_dir> --batch`  
+Example (video + vertical reference): `python vaila_and_jump.py -d 5 -i /path/to/jumps [-c vaila_cmj_calibration.toml] [-o out]`
 
 Optional CMJ phase settings in `vaila_and_jump_config.toml`:
 
@@ -324,7 +364,7 @@ The script generates:
 
 - Ensure all necessary libraries are installed (pandas, numpy, matplotlib, tkinter)
 - For accurate results, MediaPipe landmark detection should be of good quality
-- Shank length calibration is critical for accurate metric calculations
+- Shank length calibration is critical for accurate metric calculations (`scale_method = "shank"`); with a vertical reference the pole replaces it
 - FPPA calculations use rigorous vector-based methods for clinical validity
 - FPPA sign is anatomical, not geometric: the knee's offset from the HIP→ANKLE line is
   projected onto the *medial* direction of that limb (hip → contralateral hip), so
@@ -354,6 +394,6 @@ This script is licensed under the GNU General Public License v3.0.
 
 ---
 
-📅 **Last Updated:** 14 September 2026
-🔗 **Part of vailá - Multimodal Toolbox**  
+📅 **Last Updated:** 02 December 2026
+🔗 Part of *vailá* - Multimodal Toolbox  
 🌐 [GitHub Repository](https://github.com/vaila-multimodaltoolbox/vaila)

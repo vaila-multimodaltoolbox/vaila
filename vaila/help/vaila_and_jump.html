@@ -41,7 +41,7 @@
 </head>
 <body>
     <div class="container">
-        <h1>vailá - vaila_and_jump</h1>
+        <h1><i>vailá</i> - vaila_and_jump</h1>
 
         <div class="module-info">
             <h3>📋 Module Information</h3>
@@ -49,10 +49,10 @@
             <p><strong>File:</strong> vaila\vaila_and_jump.py</p>
             <p><strong>Lines:</strong> 7311</p>
             <p><strong>Size:</strong> ~150000 characters</p>
-            <p><strong>Version:</strong> 0.3.141</p>
+            <p><strong>Version:</strong> 0.4.19</p>
             <p><strong>Author:</strong> Prof. Paulo R. P. Santiago</p>
             <p><strong>GUI Interface:</strong> ✅ Yes</p>
-            <p><strong>Last Update:</strong> 14 September 2026</p>
+            <p><strong>Last Update:</strong> 02 December 2026</p>
         </div>
 
         <div class="docstring">
@@ -72,12 +72,38 @@
         </div>
 
         <div class="new-feature">
+            <h3>🆕 Video + vertical reference (mode 5, v0.4.19)</h3>
+            <p>Mode 5 measures the CMJ straight from the jump videos of a fixed camera, with the metric scale given by a striped pole held vertically at the jump spot (a <strong>calibration video</strong>) instead of the shank length. The workflow, the pose methods and the validation are in <a href="cmj_video.html">cmj_video</a>.</p>
+            <ul>
+                <li>The calibration window gives metres per pixel (<code>vaila_cmj_calibration.toml</code>).</li>
+                <li>Every jump video is cropped to the calibration-video geometry, so pole and athlete share one pixel system.</li>
+                <li><strong>You choose the pose method</strong> (MediaPipe per frame, YOLO26 pose + depth, SAM 3D Body, Sapiens2, monocular 3D); the tool recommends none.</li>
+                <li>The height is the CoM rise from take-off to apex, scaled by the pole. The flight-time height <code>g&middot;T&sup2;/8</code> is a <strong>check</strong> next to it, and the gravity QC compares the measured <em>g</em> in flight with the fixed 9.81 m/s&sup2; (it never changes the result).</li>
+            </ul>
+            <h3>Engine changes in v0.4.19</h3>
+            <ul>
+                <li><code>[jump_context] scale_method = "shank" | "vertical_reference"</code>. <code>shank</code> (default) is the old behaviour of the CSV modes 1&ndash;4 and is unchanged. <code>vertical_reference</code> needs only mass and fps (the shank length becomes optional) and reads <code>calibration_toml</code> (default <code>vaila_cmj_calibration.toml</code> next to the data).</li>
+                <li><code>process_mediapipe_data(..., scale=..., coords="normalized" | "pixel" | "metric", foot_events=...)</code>. Coordinates may be normalized, in pixels, or already in metres (<code>metric</code>, y up: nothing is scaled). A precomputed CoM (columns <code>cg_x</code>/<code>cg_y</code>) is used when present, otherwise the 2D Winter (2009) segment model. <code>foot_events</code> overrides the keypoint take-off and landing with an external detector (for example the SAM 3 silhouette).</li>
+                <li>Foot-event refinement <code>[jump_phase] foot_event_refine = true</code> (default). The old 2 cm threshold detected take-off late and landing early, so both the flight-time height and the take-off-referenced CoM height were biased by about 2 cm on a 0.20 m jump. The refined events walk back/forward to <code>baseline + max(5 mm, 3&middot;1.4826&middot;MAD)</code>; the raw crossings stay in the <code>*_thr2cm</code> result keys. Set <code>foot_event_refine = false</code> to reproduce old results.</li>
+            </ul>
+            <pre>[jump_context]
+mass_kg = 30.0
+fps = 119.88
+scale_method = "vertical_reference"
+calibration_toml = "vaila_cmj_calibration.toml"
+
+[jump_phase]
+foot_event_refine = true</pre>
+            <p>CLI: <code>python vaila_and_jump.py -d 5 -i /path/to/jumps [-c vaila_cmj_calibration.toml] [-o out]</code></p>
+        </div>
+
+        <div class="new-feature">
             <h3>🆕 New Features in v0.3.47</h3>
             <ul>
                 <li><strong>Robust CMJ phase detection:</strong> CoM peak anchors propulsion/takeoff before maximum height, with median-smoothed event detection and robust initial baseline options</li>
                 <li><strong>CMJ height quality control:</strong> flags &gt;0.80 m for review and &gt;1.00 m as probable error; MediaPipe mode can recommend height, flight time, takeoff frame, and landing frame from last-foot-off to first-foot-contact when CoM timing/height is inconsistent</li>
                 <li><strong>Team comparison visuals:</strong> team reports include a height distribution plot, Z-score matrix, and color-coded QC table; corrected trials are highlighted in orange and review-only trials in red</li>
-                <li><strong>macOS GUI handling:</strong> when launched from the main vailá GUI, reuses the existing Tk root so directory, batch, and MediaPipe dialogs stay movable and correctly focused</li>
+                <li><strong>macOS GUI handling:</strong> when launched from the main <i>vailá</i> GUI, reuses the existing Tk root so directory, batch, and MediaPipe dialogs stay movable and correctly focused</li>
                 <li><strong>FPPA (Frontal Plane Projection Angle):</strong> Rigorous 2D vector-based calculation for clinical validity</li>
                 <li><strong>Landing Phase Analysis:</strong> Multiple time points (IC, IC+40ms, IC+100ms, Max Valgus) based on scientific literature</li>
                 <li><strong>Risk Classification:</strong> Evidence-based categorization (< 5° Good, 5°-10° Moderate, > 10° High Risk)</li>
@@ -202,6 +228,7 @@
                         <li><strong>Option 2:</strong> Jump Height Data</li>
                         <li><strong>Option 3:</strong> MediaPipe Shank Length Data</li>
                         <li><strong>Option 4:</strong> Team Batch (MediaPipe; one config TOML per athlete folder)</li>
+                        <li><strong>Option 5:</strong> Video + vertical reference (jump videos plus a calibration video of a pole; see <a href="cmj_video.html">cmj_video</a>)</li>
                     </ul>
                 </li>
                 <li>For MediaPipe data, provide:
@@ -227,7 +254,7 @@
                 <li><code>-i</code> — Entrada: arquivo CSV (modo 3), diretório de CSVs (modos 1 e 2) ou diretório PRINCIPAL com pastas de atletas (modo 4)</li>
                 <li><code>-c</code> — Config TOML (obrigatório para modo 3 MediaPipe)</li>
                 <li><code>-o</code> — Diretório de saída (opcional)</li>
-                <li><code>-d</code> — Tipo: 1 = Tempo de Voo, 2 = Altura, 3 = MediaPipe, 4 = Team Batch</li>
+                <li><code>-d</code> — Tipo: 1 = Tempo de Voo, 2 = Altura, 3 = MediaPipe, 4 = Team Batch, 5 = Vídeo + referência vertical (<code>-i</code> é a pasta de vídeos, <code>-c</code> opcional: TOML de calibração)</li>
                 <li><code>--batch</code> — Atalho para <code>-d 4</code> (lote da equipe sobre subpastas de <code>-i</code>)</li>
                 <li><code>--gui</code> — Forçar modo gráfico</li>
             </ul>
@@ -293,7 +320,7 @@ takeoff_agreement_tolerance_s = 0.04</pre>
             <ul>
                 <li>Ensure all necessary libraries are installed (pandas, numpy, matplotlib, tkinter)</li>
                 <li>For accurate results, MediaPipe landmark detection should be of good quality</li>
-                <li>Shank length calibration is critical for accurate metric calculations</li>
+                <li>Shank length calibration is critical for accurate metric calculations (<code>scale_method = "shank"</code>); with a vertical reference the pole replaces it</li>
                 <li>FPPA calculations use rigorous vector-based methods for clinical validity</li>
                 <li>FPPA sign is anatomical, not geometric: a cross-product sign mirrors between limbs and cannot be used directly. Positive = valgus, negative = varus, on both sides</li>
                 <li><code>takeoff_frame</code> / <code>landing_frame</code> are CoM standing-baseline crossings, <strong>not</strong> foot-off and foot-contact. Use <code>takeoff_frame_foot_contact</code>, <code>landing_frame_foot_contact</code> and <code>flight_time_foot_contact_s</code> for flight events</li>
@@ -306,8 +333,8 @@ takeoff_agreement_tolerance_s = 0.04</pre>
         </div>
 
         <div class="footer">
-            <p>📅 <strong>Last Updated:</strong> 14 September 2026</p>
-            <p>🔗 <strong>Part of vailá - Multimodal Toolbox</strong></p>
+            <p>📅 <strong>Last Updated:</strong> 02 December 2026</p>
+            <p>🔗 Part of <i>vailá</i> - Multimodal Toolbox</p>
             <p>🌐 <a href="https://github.com/vaila-multimodaltoolbox/vaila">GitHub Repository</a></p>
         </div>
     </div>

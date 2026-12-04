@@ -2,7 +2,7 @@
 
 **App version (GUI/CLI banner):** 0.4.19 (see `vaila.py`). **Package version:** 0.4.19 (`[project].version` in `pyproject.toml`). **Python:** 3.12.x (pinned in-repo for `uv`).
 
-**Last updated:** 2026-12-01
+**Last updated:** 2026-12-02
 
 <p align="center">
   <img src="docs/images/vaila.png" alt="vailá Logo" width="300"/>
@@ -385,6 +385,8 @@ Vertical Jump now adds a CMJ **PODS** profile: explicit onset-to-takeoff timing,
 momentum sources, braking/propulsive force estimates, phase QC and Team Batch comparisons.
 These markerless estimates are not force-platform measurements. See the
 [complete metric/event dictionary and validation notes](docs/cmj_pods.md).
+
+Vertical Jump option 5 (*Video + vertical reference*) measures the CMJ from the videos of a fixed camera, with the scale given by a striped pole in a calibration video instead of the shank length; you choose the pose method and the flight-time height is only a check. See [cmj_video help](vaila/help/cmj_video.md).
 
 File Manager now shares previewed operations between GUI and CLI; YouTube Downloader uses one reviewed URL list with MP4/MP3 selection, progress and cooperative cancellation. See [File Manager help](vaila/help/filemanager.md), [Downloader help](vaila/help/vaila_ytdown.md) and the project [/debug skill](.agents/skills/debug/SKILL.md).
 

@@ -1,6 +1,6 @@
-## vailá — Vertical Jump Analysis (vaila_and_jump.py)
+## *vailá* — Vertical Jump Analysis (vaila_and_jump.py)
 
-This guide explains how to use the Vertical Jump Analysis tool in vailá. It covers inputs, workflow, outputs, and core equations. The instructions below are in English to standardize project documentation.
+This guide explains how to use the Vertical Jump Analysis tool in *vailá*. It covers inputs, workflow, outputs, and core equations. The instructions below are in English to standardize project documentation.
 
 ### Overview
 
@@ -19,7 +19,7 @@ noise multiplier, persistence, minimum phase duration and takeoff-agreement sett
 CLI `-c` supplies both context and phases. See the [complete configuration, variable
 and event tables, QC and validation limitations](../../docs/cmj_pods.md).
 
-- Three modes:
+- Three CSV modes (Team Batch is mode 4; video is mode 5, see below):
   - Time-of-Flight: estimate jump height from flight time
   - Jump-Height: use measured jump height directly
   - MediaPipe Pose: read 2D pose CSVs, convert to meters, compute Center of Gravity (CG), and derive metrics
@@ -43,7 +43,7 @@ and event tables, QC and validation limitations](../../docs/cmj_pods.md).
    - From vailá GUI or: `python vaila/vaila_and_jump.py`
    - On macOS, the GUI launch reuses the main Tk window so prompts remain movable and focused.
 2) Choose the directory with your CSV files
-3) Select the data type: (1) Time of Flight, (2) Jump Height, or (3) MediaPipe
+3) Select the data type: (1) Time of Flight, (2) Jump Height, (3) MediaPipe, (4) Team Batch or (5) Video + vertical reference
 4) MediaPipe mode requires subject constants (asked once per batch):
    - Mass (kg), Video FPS, Shank length (m)
      - **Note**: FPS can be a decimal (float) for high-speed cameras.
@@ -62,7 +62,7 @@ Same options for all data types. Use `-d` to select the mode:
 - `-i` — Input: CSV file (mode 3) or directory of CSVs (modes 1 and 2)
 - `-c` — Config TOML (required for mode 3 MediaPipe)
 - `-o` — Output directory (optional; default: next to input, timestamped)
-- `-d` — Data type: 1 = Time of Flight (directory), 2 = Jump Height (directory), 3 = MediaPipe (single CSV + config)
+- `-d` — Data type: 1 = Time of Flight (directory), 2 = Jump Height (directory), 3 = MediaPipe (single CSV + config), 4 = Team Batch, 5 = Video + vertical reference (`-i` video folder, optional `-c` calibration TOML)
 - `--gui` — Force GUI mode
 
 Example (MediaPipe, mode 3):
@@ -71,6 +71,33 @@ python vaila_and_jump.py -i path/to/file.csv -c path/to/vaila_and_jump_config.to
 ```
 
 Example (Time of Flight batch): `-i <dir> -o <out> -d 1`. Example (Jump Height batch): `-i <dir> -o <out> -d 2`.
+
+### Video + vertical reference (mode 5)
+Measures the CMJ straight from the jump videos of a fixed camera, with the metric scale given by a striped pole held
+vertically at the jump spot, instead of the shank length. Full guide: [cmj_video](cmj_video.md).
+
+1. Film a **calibration video** of the pole at the jump spot. In the calibration window click P1 (pole tip on the floor)
+   and one or more marks up the pole; type the distance (2 marks) or the height of each mark above P1 (3 or more). The
+   result is saved as `vaila_cmj_calibration.toml`.
+2. Every jump video of the same camera is cropped to the calibration-video geometry.
+3. **You choose the pose method**: MediaPipe per frame (CPU), YOLO26 pose + depth, SAM 3D Body, Sapiens2 (GPU) or monocular 3D
+   (no pole; needs a real focal length). The tool recommends none.
+4. Mass, fps and stature come from an athletes sheet (`fichas_atletas.csv` / `.json` or `<video stem>.json`; only those
+   fields are read).
+5. Results go to `processed_cmj_video_<timestamp>/`: `cmj_video_report.html`, `cmj_video_results.csv`, the team report and one
+   folder per trial.
+
+The height is the CoM rise from take-off to apex, scaled by the pole. The flight-time height `g·T²/8` and the gravity QC
+(measured *g* against the fixed 9.81 m/s²) are **checks**; they never change the result.
+
+```bash
+python vaila_and_jump.py -d 5 -i /path/to/jumps -c vaila_cmj_calibration.toml -o out
+```
+
+For the CSV modes, `[jump_context] scale_method = "shank"` stays the default. `scale_method = "vertical_reference"` reads
+`calibration_toml`. `[jump_phase] foot_event_refine = true` (default) refines take-off and landing (the old 2 cm threshold was
+late at take-off and early at landing, biasing the flight-time height by about 2 cm on a 0.20 m jump); set it to `false` to
+reproduce old results.
 
 ### Calibration Check (read this first)
 The pipeline recovers gravity from the CoM trajectory during flight. Airborne, the CoM is a
@@ -149,8 +176,8 @@ captured at 240) — that quarters the measured *g* and halves every velocity.
 - Prefer normalized CSV for simplicity; pixel CSV is supported via scaling to meters
 - Units: meters (m), seconds (s), Watts (W), Joules (J)
 
-Version: 0.3.141
+Version: 0.4.19
 
-Updated: 14 September 2026
+Updated: 02 December 2026
 Author: Prof. Paulo R. P. Santiago  
 License: GPL-3.0

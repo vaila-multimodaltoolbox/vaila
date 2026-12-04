@@ -344,7 +344,11 @@ def test_full_mediapipe_pipeline_exports_pods_and_keeps_legacy(tmp_path, monkeyp
         "plot_fppa_time_series",
     ):
         monkeypatch.setattr(jump, name, lambda *a, **kw: None)
-    assert jump.process_mediapipe_data(str(fixture), str(tmp_path))
+    # The golden values below pin the raw 2 cm foot crossings (pre-refinement HEAD).
+    legacy_phase_options = jump._jump_phase_options_from_cfg({"foot_event_refine": False})
+    assert jump.process_mediapipe_data(
+        str(fixture), str(tmp_path), phase_options=legacy_phase_options
+    )
     scalar = pd.read_csv(next(tmp_path.glob("*_jump_results_*.csv")))
     frames = pd.read_csv(next(tmp_path.glob("*_calibrated_*.csv")))
     for key in (

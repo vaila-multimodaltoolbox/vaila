@@ -8,13 +8,13 @@
 
 [Project documentation](../../docs/index.md) · [GitHub](https://github.com/vaila-multimodaltoolbox/vaila) · [README](../../README.md)
 
-**Documented topics:** 148 | **Categories:** 7 | **Generated on:** 01/12/2026 (v0.4.19)
+**Documented topics:** 149 | **Categories:** 7 | **Generated on:** 02/12/2026 (v0.4.19)
 
 This page lists every help topic under `vaila/help/` with links to HTML and Markdown.
 
 ---
 
-## Analysis (32)
+## Analysis (33)
 
 - **animal_open_field** — This script processes movement data of animals in an open field test, performing comprehensive kinematic analyses and generating visualizations to evaluate a...
   - [HTML](animal_open_field.html) · [Markdown](animal_open_field.md)
@@ -22,6 +22,8 @@ This page lists every help topic under `vaila/help/` with links to HTML and Mark
   - [HTML](anthropometry_photos.html) · [Markdown](anthropometry_photos.md)
 - **cluster_analysis** — This Python script processes motion capture data for trunk and pelvis rotations using clusters of anatomical markers. It reads CSV files with marker position...
   - [HTML](cluster_analysis.html) · [Markdown](cluster_analysis.md)
+- **cmj_video** — This module measures the height of a countermovement jump (CMJ) from the video of a fixed camera, with the scale given by a vertical reference (a striped pole).
+  - [HTML](cmj_video.html) · [Markdown](cmj_video.md)
 - **crop_faces_atletas** — crop_faces_atletas.py batch-processes athlete photos and creates square face crops suitable for 5 x 5 cm outputs at 300 DPI. It uses MediaPipe Face Detector...
   - [HTML](crop_faces_atletas.html) · [Markdown](crop_faces_atletas.md)
 - **cube2d_kinematics** — This module provides functionality for analyzing 2D kinematics data from cube-based movement assessments.
