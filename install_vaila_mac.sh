@@ -886,6 +886,37 @@ UV_RUN_WRAPPER
 fi
 
 # ============================================================================
+# 'vaila' COMMAND IN PATH (vaila update, vaila --cli, ...)
+# ============================================================================
+# A small launcher in ~/.local/bin so `vaila update` works from any folder, like
+# `claude update`. It is only (re)written when it is absent or already ours; a
+# different program called `vaila` is left alone.
+install_vaila_path_shim() {
+    local bin_dir="$HOME/.local/bin"
+    local shim="$bin_dir/vaila"
+    local marker="# vaila-path-shim"
+    mkdir -p "$bin_dir" || return 0
+    if [ -e "$shim" ] && ! grep -q "$marker" "$shim" 2>/dev/null; then
+        echo "Note: $shim exists and is not the vaila launcher; leaving it untouched."
+        return 0
+    fi
+    cat > "$shim" <<SHIM
+#!/usr/bin/env bash
+$marker
+# Launcher written by the vaila installer: runs the venv Python of $VAILA_HOME.
+export UV_NO_SYNC=1
+exec "$VAILA_HOME/.venv/bin/python" "$VAILA_HOME/vaila.py" "\$@"
+SHIM
+    chmod +x "$shim"
+    echo "Created command: $shim  (try: vaila update --check)"
+    case ":$PATH:" in
+        *":$bin_dir:"*) ;;
+        *) echo "Add $bin_dir to your PATH to use 'vaila' from any folder." ;;
+    esac
+}
+install_vaila_path_shim || true
+
+# ============================================================================
 # APP BUNDLE
 # (function definition lives near the top of this file — see
 #  "APP BUNDLE (function)" section right after INSTALL LOCATION — so the

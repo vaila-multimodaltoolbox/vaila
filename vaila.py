@@ -4513,10 +4513,21 @@ def main(argv: list[str] | None = None) -> int:
     """Entry point for `uv run vaila.py` and the packaged console scripts."""
     args = sys.argv[1:] if argv is None else argv
 
+    # `vaila update [--check] [--yes]` runs before the CUDA guard (which may re-exec) and
+    # before argparse (whose positional `action` would swallow the word "update").
+    if args and args[0] == "update":
+        try:
+            from vaila.update_checker import main_update
+        except ImportError:
+            from update_checker import main_update  # ty: ignore[unresolved-import]
+
+        return main_update(args[1:])
+
     _ensure_cuda_torch()
 
     parser = argparse.ArgumentParser(
         description="vailá — multimodal biomechanical analysis toolbox",
+        epilog="Update: 'vaila update' (or 'vaila update --check' to only look).",
     )
     parser.add_argument(
         "--cli",

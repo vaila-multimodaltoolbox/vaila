@@ -204,6 +204,21 @@ cd path\to\vaila
 > and **Update Now** to run `git pull --ff-only origin main`. Automatic checks
 > on startup are cached ~20 h. Install trees without `.git` fall back to comparing
 > `pyproject.toml` with GitHub's `main` and show the one-line install command.
+>
+> **From the terminal, like `claude update`:**
+>
+> ```bash
+> vaila update --check   # only report: exit 0 = up to date, 1 = update available, 2 = error
+> vaila update           # git pull --ff-only, then uv sync if pyproject.toml / uv.lock changed
+> ```
+>
+> It refuses to run on a branch other than `main` or with uncommitted changes to tracked
+> files, and keeps your PyTorch backend (NVIDIA machines get `uv sync --no-group cpu --group cuda`;
+> `VAILA_FORCE_CPU=1` opts out). Installs without `.git` re-run the Linux installer in place
+> (asks first, `-y` skips the question); on macOS and Windows the install command is printed.
+> The installers put a `vaila` launcher in `~/.local/bin` (Linux/macOS) or on the user
+> PATH (Windows, not yet tested), so the command works from any folder. It replaces
+> `bin/sync_repo.sh` for the common case.
 
 ## What's new
 
