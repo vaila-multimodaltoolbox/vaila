@@ -6,7 +6,7 @@ A ferramenta Pixel Coordinate Tool (getpixelvideo.py) é uma ferramenta abrangen
 
 **Versão:** 0.4.19  
 **Data:** 28 de Maio de 2026  
-**Atualizado:** 24 de Novembro de 2026  
+**Atualizado:** 04 de Dezembro de 2026  
 **Autores:** Prof. Dr. Paulo R. P. Santiago, Rafael L. M. Monteiro  
 **Projeto:** *vailá* - Multimodal Toolbox
 
@@ -641,6 +641,11 @@ Sistema de backup integrado para segurança dos dados:
 - **Repositório do Projeto:** https://github.com/paulopreto/vaila-multimodaltoolbox
 
 ## Histórico de Versões
+
+### Versão 0.4.19 (4 de Dezembro de 2026) — A barra de quadros chega ao último quadro; nome do arquivo e FPS no título
+
+- O título da janela agora começa com o **nome do arquivo de vídeo e o seu FPS**: `vailá getpixelvideo — clip.mp4 · 29.97 fps — Update: … Version: …`. A pasta não aparece; uma pasta de imagens mostra o próprio nome. O título acompanha o FPS que você define com **I** e continua ao redimensionar a janela.
+- A barra de quadros (slider) leva o quadro 0 ao extremo esquerdo e o **último quadro ao extremo direito**. Antes, o último quadro era desenhado em `(N − 1) / N` da barra, então o botão parava um quadro antes do fim (num vídeo de 44 quadros em uma barra de 2352 px, 54 px antes). O botão, o clique, o arraste e a faixa de marcadores acima da barra usam o mesmo mapa. O Play e a numeração dos quadros não mudam.
 
 ### Versão 0.4.19 (23 de Novembro de 2026) — Kick Measure
 
