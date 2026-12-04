@@ -236,3 +236,17 @@ def test_known_menu_entries(code: str, label: str) -> None:
     entry = _entry_by_code(code)
     assert entry is not None
     assert entry.label == label
+
+
+def test_main_update_subcommand_does_not_open_gui(monkeypatch) -> None:
+    """`vaila update --check` is handled before argparse, the CUDA guard and Tk."""
+    _load_vaila_app_class()
+    module = sys.modules["vaila_main"]
+    import vaila.update_checker as uc
+
+    seen: list[list[str]] = []
+    monkeypatch.setattr(uc, "main_update", lambda argv: seen.append(argv) or 1)
+    monkeypatch.setattr(module, "_ensure_cuda_torch", lambda: pytest.fail("guard must not run"))
+    monkeypatch.setattr(module, "Vaila", lambda *a, **k: pytest.fail("GUI must not open"))
+    assert module.main(["update", "--check"]) == 1
+    assert seen == [["--check"]]

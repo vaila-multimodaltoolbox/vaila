@@ -6,7 +6,7 @@ Author: Paulo Roberto Pereira Santiago
 Email: paulosantiago@usp.br
 GitHub: https://github.com/vaila-multimodaltoolbox/vaila
 Creation Date: 21 August 2026
-Update Date: 25 November 2026
+Update Date: 04 December 2026
 Version: 0.4.19
 
 Description:
@@ -34,6 +34,10 @@ message shared by the GUI and any headless/CLI caller, and
 ``fix_ssh_remote`` can rewrite the SSH origin to HTTPS in place (only ever
 called after explicit user confirmation — never automatically).
 
+``run_update_cli`` backs the terminal command ``vaila update`` (``vaila update --check``
+only reports), like ``claude update``: fast-forward pull, then ``uv sync`` for the right
+PyTorch group when ``pyproject.toml`` / ``uv.lock`` changed.
+
 All network / git I/O fails soft. Run ``check_for_updates_async()`` and
 ``git_pull_async()`` from background threads; marshal results to Tk via a
 queue polled with ``after``.
@@ -42,9 +46,14 @@ queue polled with ``after``.
 
 from __future__ import annotations
 
+import argparse
+import hashlib
 import json
+import os
 import platform
+import shutil
 import subprocess
+import sys
 import threading
 import time
 import tomllib
@@ -579,3 +588,214 @@ def git_pull_async(on_result: Callable[[GitPullResult], None]) -> None:
         on_result(GitPullResult(success=ok, message=message))
 
     threading.Thread(target=worker, daemon=True, name="vaila-git-pull").start()
+
+
+# ---------------------------------------------------------------------------
+# Terminal command: ``vaila update`` / ``vaila update --check`` (no Tk)
+# ---------------------------------------------------------------------------
+
+EXIT_UP_TO_DATE = 0
+EXIT_UPDATE_AVAILABLE = 1  # only for ``--check``
+EXIT_ERROR = 2
+
+_DEPENDENCY_FILES = ("pyproject.toml", "uv.lock")
+
+
+def _file_digest(path: Path) -> str | None:
+    try:
+        return hashlib.sha256(path.read_bytes()).hexdigest()
+    except OSError:
+        return None
+
+
+def _dependency_fingerprint(project_root: Path) -> tuple[str | None, ...]:
+    return tuple(_file_digest(project_root / name) for name in _DEPENDENCY_FILES)
+
+
+def nvidia_gpu_present() -> bool:
+    """True when ``nvidia-smi -L`` lists a GPU (same test as ``vaila.py::_ensure_cuda_torch``)."""
+    if shutil.which("nvidia-smi") is None:
+        return False
+    try:
+        proc = subprocess.run(
+            ["nvidia-smi", "-L"], capture_output=True, text=True, timeout=5, check=False
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return proc.returncode == 0 and "GPU" in proc.stdout
+
+
+def build_uv_sync_command(uv_exe: str = "uv", *, cuda: bool | None = None) -> list[str]:
+    """``uv sync`` arguments that keep the installed PyTorch backend.
+
+    A bare ``uv sync`` installs the default groups (``dev`` + ``cpu``) and would replace
+    CUDA wheels with CPU ones, so an NVIDIA machine gets ``--no-group cpu --group cuda``.
+    ``VAILA_FORCE_CPU=1`` opts out. Never ``uv lock --upgrade``.
+    """
+    if cuda is None:
+        forced_cpu = os.environ.get("VAILA_FORCE_CPU", "").lower() in ("1", "true", "yes")
+        cuda = not forced_cpu and nvidia_gpu_present()
+    cmd = [uv_exe, "sync"]
+    if cuda:
+        cmd += ["--no-group", "cpu", "--group", "cuda"]
+    return cmd
+
+
+def _sync_dependencies(project_root: Path) -> bool:
+    uv_exe = shutil.which("uv")
+    if uv_exe is None:
+        print(
+            "pyproject.toml / uv.lock changed but 'uv' was not found in PATH.\n"
+            "Install uv (https://docs.astral.sh/uv/) and run the sync yourself:\n"
+            f"  cd {project_root} && uv sync"
+        )
+        return False
+    cmd = build_uv_sync_command(uv_exe)
+    print("Dependencies changed. Running: uv " + " ".join(cmd[1:]))
+    if subprocess.run(cmd, cwd=project_root, check=False).returncode != 0:
+        print("uv sync failed; fix the error above and run it again.")
+        return False
+    sapiens_dir = project_root / ".local" / "third_party" / "sapiens2"
+    if sapiens_dir.is_dir():  # uv sync drops the editable install
+        subprocess.run(
+            [uv_exe, "pip", "install", "-e", str(sapiens_dir)], cwd=project_root, check=False
+        )
+    return True
+
+
+def _confirm(question: str, assume_yes: bool) -> bool:
+    if assume_yes:
+        return True
+    if not sys.stdin.isatty():
+        print(f"{question} [y/N] (not a terminal: answering no; use --yes)")
+        return False
+    try:
+        return input(f"{question} [y/N] ").strip().lower() in ("y", "yes")
+    except EOFError:
+        return False
+
+
+def _current_branch(project_root: Path) -> str | None:
+    try:
+        proc = _run_git(["rev-parse", "--abbrev-ref", "HEAD"], project_root)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return proc.stdout.strip() if proc.returncode == 0 else None
+
+
+def _tree_is_dirty(project_root: Path) -> bool:
+    try:
+        proc = _run_git(["status", "--porcelain", "--untracked-files=no"], project_root)
+    except (OSError, subprocess.TimeoutExpired):
+        return True
+    return proc.returncode != 0 or bool(proc.stdout.strip())
+
+
+def _update_git_install(project_root: Path, *, check_only: bool, assume_yes: bool) -> int:
+    result = check_for_updates(force=True)
+    print(startup_status_line(result))
+    if result.ssh_origin_detected and (not result.checked or result.error):
+        print(describe_update_error(result.error, result.ssh_origin_detected))
+        if not check_only and _confirm("Switch 'origin' from SSH to HTTPS now?", assume_yes):
+            changed, message = fix_ssh_remote(project_root)
+            print(message)
+            if changed:
+                result = check_for_updates(force=True)
+                print(startup_status_line(result))
+    if not result.checked:
+        if not result.ssh_origin_detected:
+            print(describe_update_error(result.error))
+        return EXIT_ERROR
+    # A commit dismissed in the GUI still counts here: the user asked explicitly.
+    if result.commits_behind <= 0:
+        return EXIT_UP_TO_DATE
+    if check_only:
+        print("Run 'vaila update' to install it.")
+        return EXIT_UPDATE_AVAILABLE
+
+    branch = _current_branch(project_root)
+    if branch != "main":
+        print(
+            f"This clone is on branch '{branch or 'unknown'}', not 'main'. "
+            "Switch to main (git switch main) and run 'vaila update' again."
+        )
+        return EXIT_ERROR
+    if _tree_is_dirty(project_root):
+        print(
+            "You have uncommitted changes to tracked files; not touching them.\n"
+            "Commit or stash them (git status) and run 'vaila update' again."
+        )
+        return EXIT_ERROR
+
+    old_version = get_local_version()
+    before = _dependency_fingerprint(project_root)
+    ok, output = git_pull_main(project_root)
+    print(output)
+    if not ok:
+        return EXIT_ERROR
+    if _dependency_fingerprint(project_root) != before and not _sync_dependencies(project_root):
+        return EXIT_ERROR
+    print(f"Updated vailá v{old_version or '?'} -> v{get_local_version() or '?'}.")
+    return EXIT_UP_TO_DATE
+
+
+def _update_copy_install(project_root: Path, *, check_only: bool, assume_yes: bool) -> int:
+    result = check_for_updates(force=True)
+    print(startup_status_line(result))
+    if not result.checked:
+        print(describe_update_error(result.error))
+        return EXIT_ERROR
+    available = bool(
+        result.local_version
+        and result.remote_version
+        and is_newer(result.remote_version, result.local_version)
+    )
+    if not available:
+        return EXIT_UP_TO_DATE
+    if check_only:
+        print("Run 'vaila update' to install it.")
+        return EXIT_UPDATE_AVAILABLE
+
+    system = platform.system()
+    command = get_install_command(system)
+    # The Linux installer updates in place only when it runs from the folder that holds
+    # the install (it creates ./vaila); the macOS and Windows installers are interactive
+    # and choose their own target, so for those the command is printed, not run.
+    in_place = (
+        system == "Linux"
+        and project_root.name == "vaila"
+        and shutil.which("bash") is not None
+        and shutil.which("wget") is not None
+    )
+    if not in_place:
+        print("This install is not a git clone. Run the installer yourself:\n")
+        print(command)
+        return EXIT_ERROR
+    print(f"This install is not a git clone. It re-runs the installer in {project_root.parent}.")
+    if not _confirm("Continue?", assume_yes):
+        return EXIT_ERROR
+    code = subprocess.run(
+        ["bash", "-c", command + " -s -- --yes"], cwd=project_root.parent, check=False
+    ).returncode
+    return EXIT_UP_TO_DATE if code == 0 else EXIT_ERROR
+
+
+def run_update_cli(*, check_only: bool = False, assume_yes: bool = False) -> int:
+    """``vaila update``. Returns the process exit code (0 ok, 1 update available, 2 error)."""
+    project_root = _project_root()
+    if is_git_repository(project_root):
+        return _update_git_install(project_root, check_only=check_only, assume_yes=assume_yes)
+    return _update_copy_install(project_root, check_only=check_only, assume_yes=assume_yes)
+
+
+def main_update(argv: list[str]) -> int:
+    """Parse the arguments after ``vaila update`` and run it."""
+    parser = argparse.ArgumentParser(
+        prog="vaila update", description="Update vailá to the latest version."
+    )
+    parser.add_argument(
+        "--check", action="store_true", help="only report; exit 1 if an update exists"
+    )
+    parser.add_argument("-y", "--yes", action="store_true", help="answer yes to every question")
+    ns = parser.parse_args(argv)
+    return run_update_cli(check_only=ns.check, assume_yes=ns.yes)

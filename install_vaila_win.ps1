@@ -1226,6 +1226,25 @@ $script:PwshExe -ExecutionPolicy Bypass -File "run_vaila.ps1"
 pause
 "@ | Out-File -FilePath $runScriptBat -Encoding ASCII
 
+# 'vaila' command (vaila update, vaila --cli, ...): launcher + user PATH entry.
+# NOTE: not yet run under pwsh on Windows (see memory "PowerShell scripts unverified").
+$vailaCmd = Join-Path $vailaProgramPath "vaila.cmd"
+Write-Host "Creating vaila.cmd launcher (vaila update)..." -ForegroundColor Yellow
+@"
+@echo off
+set UV_NO_SYNC=1
+"$vailaProgramPath\.venv\Scripts\python.exe" "$vailaProgramPath\vaila.py" %*
+"@ | Out-File -FilePath $vailaCmd -Encoding ASCII
+try {
+    $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
+    if (-not (($userPath -split ';') -contains $vailaProgramPath)) {
+        [Environment]::SetEnvironmentVariable('Path', ($userPath.TrimEnd(';') + ';' + $vailaProgramPath), 'User')
+        Write-Host "Added $vailaProgramPath to your user PATH (open a new terminal, then: vaila update --check)." -ForegroundColor Green
+    }
+} catch {
+    Write-Host "Could not update the user PATH: $_ . Add $vailaProgramPath to PATH to use 'vaila' anywhere." -ForegroundColor DarkYellow
+}
+
 # Find icon for Windows Terminal
 $wtIconPath = $null
 $possibleWtIconPaths = @(

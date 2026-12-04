@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import subprocess
 from pathlib import Path
+from typing import Any
 
 from vaila.update_checker import (
     HTTPS_REMOTE_URL,
@@ -302,3 +303,155 @@ def test_vaila_py_checks_on_every_start_and_prints_the_status_line():
     source = (Path(__file__).resolve().parents[1] / "vaila.py").read_text(encoding="utf-8")
     assert "self._start_update_check(force=True, manual=False)" in source
     assert "startup_status_line(result)" in source
+
+
+# ---------------------------------------------------------------------------
+# `vaila update` (run_update_cli)
+# ---------------------------------------------------------------------------
+
+
+def _forbidden(*_args, **_kwargs):
+    raise AssertionError("this step must not run here")
+
+
+def _check_result(**kw):
+    from vaila.update_checker import UpdateCheckResult
+
+    base: dict[str, Any] = {"checked": True, "is_git_repo": True, "local_version": "0.4.19"}
+    base.update(kw)
+    return UpdateCheckResult(**base)
+
+
+def _patch_git_install(monkeypatch, uc, tmp_path, result, *, branch="main", dirty=False):
+    monkeypatch.setattr(uc, "_project_root", lambda: tmp_path)
+    monkeypatch.setattr(uc, "is_git_repository", lambda root=None: True)
+    monkeypatch.setattr(uc, "check_for_updates", lambda force=False: result)
+    monkeypatch.setattr(uc, "_current_branch", lambda root: branch)
+    monkeypatch.setattr(uc, "_tree_is_dirty", lambda root: dirty)
+
+
+def test_build_uv_sync_command_keeps_cuda_group():
+    from vaila.update_checker import build_uv_sync_command
+
+    assert build_uv_sync_command("uv", cuda=True) == [
+        "uv",
+        "sync",
+        "--no-group",
+        "cpu",
+        "--group",
+        "cuda",
+    ]
+    assert build_uv_sync_command("uv", cuda=False) == ["uv", "sync"]
+
+
+def test_build_uv_sync_command_force_cpu_env(monkeypatch):
+    from vaila import update_checker as uc
+
+    monkeypatch.setenv("VAILA_FORCE_CPU", "1")
+    monkeypatch.setattr(uc, "nvidia_gpu_present", lambda: True)
+    assert uc.build_uv_sync_command("uv") == ["uv", "sync"]
+
+
+def test_update_cli_up_to_date(monkeypatch, tmp_path):
+    from vaila import update_checker as uc
+
+    _patch_git_install(monkeypatch, uc, tmp_path, _check_result(commits_behind=0))
+    assert uc.run_update_cli() == uc.EXIT_UP_TO_DATE
+
+
+def test_update_cli_check_reports_available_without_pulling(monkeypatch, tmp_path):
+    from vaila import update_checker as uc
+
+    _patch_git_install(
+        monkeypatch, uc, tmp_path, _check_result(commits_behind=2, update_available=True)
+    )
+    monkeypatch.setattr(uc, "git_pull_main", _forbidden)
+    assert uc.run_update_cli(check_only=True) == uc.EXIT_UPDATE_AVAILABLE
+
+
+def test_update_cli_refuses_dirty_tree(monkeypatch, tmp_path):
+    from vaila import update_checker as uc
+
+    _patch_git_install(monkeypatch, uc, tmp_path, _check_result(commits_behind=1), dirty=True)
+    monkeypatch.setattr(uc, "git_pull_main", _forbidden)
+    assert uc.run_update_cli() == uc.EXIT_ERROR
+
+
+def test_update_cli_refuses_other_branch(monkeypatch, tmp_path):
+    from vaila import update_checker as uc
+
+    _patch_git_install(monkeypatch, uc, tmp_path, _check_result(commits_behind=1), branch="feat/x")
+    monkeypatch.setattr(uc, "git_pull_main", _forbidden)
+    assert uc.run_update_cli() == uc.EXIT_ERROR
+
+
+def test_update_cli_pull_without_dependency_change_skips_uv(monkeypatch, tmp_path):
+    from vaila import update_checker as uc
+
+    _patch_git_install(monkeypatch, uc, tmp_path, _check_result(commits_behind=1))
+    monkeypatch.setattr(uc, "git_pull_main", lambda root=None: (True, "Updating"))
+    monkeypatch.setattr(uc, "_dependency_fingerprint", lambda root: ("a", "b"))
+    monkeypatch.setattr(uc, "_sync_dependencies", _forbidden)
+    assert uc.run_update_cli() == uc.EXIT_UP_TO_DATE
+
+
+def test_update_cli_dependency_change_runs_uv_sync_with_cuda_group(monkeypatch, tmp_path):
+    from vaila import update_checker as uc
+
+    _patch_git_install(monkeypatch, uc, tmp_path, _check_result(commits_behind=1))
+    monkeypatch.setattr(uc, "git_pull_main", lambda root=None: (True, "Updating"))
+    fingerprints = iter([("a", "b"), ("a", "c")])
+    monkeypatch.setattr(uc, "_dependency_fingerprint", lambda root: next(fingerprints))
+    monkeypatch.setattr(uc.shutil, "which", lambda name: "/usr/bin/uv")
+    monkeypatch.setattr(uc, "nvidia_gpu_present", lambda: True)
+    calls = []
+
+    class Done:
+        returncode = 0
+
+    monkeypatch.setattr(uc.subprocess, "run", lambda cmd, **kw: calls.append(cmd) or Done())
+    assert uc.run_update_cli() == uc.EXIT_UP_TO_DATE
+    assert calls[0] == ["/usr/bin/uv", "sync", "--no-group", "cpu", "--group", "cuda"]
+
+
+def test_update_cli_pull_failure_is_error(monkeypatch, tmp_path):
+    from vaila import update_checker as uc
+
+    _patch_git_install(monkeypatch, uc, tmp_path, _check_result(commits_behind=1))
+    monkeypatch.setattr(uc, "git_pull_main", lambda root=None: (False, "not fast-forward"))
+    assert uc.run_update_cli() == uc.EXIT_ERROR
+
+
+def test_update_cli_copy_install_without_confirmation_runs_nothing(monkeypatch, tmp_path):
+    from vaila import update_checker as uc
+
+    root = tmp_path / "vaila"
+    root.mkdir()
+    monkeypatch.setattr(uc, "_project_root", lambda: root)
+    monkeypatch.setattr(uc, "is_git_repository", lambda r=None: False)
+    monkeypatch.setattr(
+        uc,
+        "check_for_updates",
+        lambda force=False: _check_result(is_git_repo=False, remote_version="9.9.9"),
+    )
+    monkeypatch.setattr(uc.platform, "system", lambda: "Linux")
+    monkeypatch.setattr(uc.shutil, "which", lambda name: f"/usr/bin/{name}")
+    monkeypatch.setattr(uc.sys.stdin, "isatty", lambda: False)
+    monkeypatch.setattr(uc.subprocess, "run", _forbidden)
+    assert uc.run_update_cli() == uc.EXIT_ERROR
+
+
+def test_update_cli_copy_install_on_macos_prints_the_command(monkeypatch, tmp_path, capsys):
+    from vaila import update_checker as uc
+
+    monkeypatch.setattr(uc, "_project_root", lambda: tmp_path)
+    monkeypatch.setattr(uc, "is_git_repository", lambda r=None: False)
+    monkeypatch.setattr(
+        uc,
+        "check_for_updates",
+        lambda force=False: _check_result(is_git_repo=False, remote_version="9.9.9"),
+    )
+    monkeypatch.setattr(uc.platform, "system", lambda: "Darwin")
+    monkeypatch.setattr(uc.subprocess, "run", _forbidden)
+    assert uc.run_update_cli(assume_yes=True) == uc.EXIT_ERROR
+    assert "install_vaila_mac.sh" in capsys.readouterr().out
