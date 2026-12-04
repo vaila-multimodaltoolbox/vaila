@@ -6,7 +6,7 @@ Pixel Coordinate Tool - getpixelvideo.py
 Authors: Prof. Dr. Paulo R. P. Santiago and Rafael L. M. Monteiro
 https://github.com/vaila-multimodaltoolbox/vaila
 Date: 22 July 2025
-Update: 24 November 2026
+Update: 04 December 2026
 Version: 0.4.19
 Python Version: 3.12.16
 
@@ -508,9 +508,41 @@ def draw_help_chip(surface, font, text: str, x: int, y: int, *, mouse: bool = Fa
     return chip.right
 
 
-GETPIXELVIDEO_UPDATE_DATE = "24 November 2026"
+GETPIXELVIDEO_UPDATE_DATE = "04 December 2026"
 GETPIXELVIDEO_BUILD_LINE = f"Update: {GETPIXELVIDEO_UPDATE_DATE} Version: {GETPIXELVIDEO_VERSION}"
 GETPIXELVIDEO_WINDOW_TITLE = f"{VAILA_MARK} getpixelvideo — {GETPIXELVIDEO_BUILD_LINE}"
+_current_window_title = GETPIXELVIDEO_WINDOW_TITLE  # last title set; dialogs restore this one
+
+
+def getpixelvideo_window_title(video_path=None, fps=None) -> str:
+    """Window title: the video file name and its FPS first, then the build line.
+
+    ``<mark> getpixelvideo — <file name> · <fps> fps — Update: … Version: …``. The file name
+    comes first so it stays visible when the OS cuts a long title; an image-sequence folder
+    shows the folder name. Without a video (or with no usable FPS) those parts are left out.
+    """
+    parts: list[str] = []
+    name = Path(str(video_path)).name if video_path else ""
+    if name:
+        parts.append(name)
+    try:
+        fps_value = float(fps) if fps is not None else 0.0
+    except (TypeError, ValueError):
+        fps_value = 0.0
+    if fps_value > 0 and fps_value != float("inf"):
+        parts.append(f"{fps_value:.5g} fps")
+    if not parts:
+        return GETPIXELVIDEO_WINDOW_TITLE
+    return f"{VAILA_MARK} getpixelvideo — {' · '.join(parts)} — {GETPIXELVIDEO_BUILD_LINE}"
+
+
+def apply_window_title(video_path=None, fps=None) -> str:
+    """Set the OS window title for ``video_path`` / ``fps`` and remember it."""
+    global _current_window_title
+    _current_window_title = getpixelvideo_window_title(video_path, fps)
+    pygame.display.set_caption(_current_window_title)
+    return _current_window_title
+
 
 # In-memory undo depth for INSERT-mode marker edits (Ctrl+Z).
 MARKER_UNDO_STACK_MAX = 50
@@ -2800,7 +2832,7 @@ def pygame_file_dialog(
         pygame.display.set_mode(restore_size, pygame.RESIZABLE)
     elif old_size:
         pygame.display.set_mode(old_size, pygame.RESIZABLE)
-    pygame.display.set_caption(GETPIXELVIDEO_WINDOW_TITLE)
+    pygame.display.set_caption(_current_window_title)
 
     return selected_file
 
@@ -3305,7 +3337,7 @@ def play_video_with_controls(
     screen = pygame.display.set_mode(
         (window_width, window_height + control_panel_height), pygame.RESIZABLE
     )
-    pygame.display.set_caption(GETPIXELVIDEO_WINDOW_TITLE)
+    apply_window_title(video_path, fps)
     clock = pygame.time.Clock()
 
     # Ctrl+V paste: clipboard_text() reads the clipboard (pygame-ce needs no scrap.init()).
@@ -4049,7 +4081,7 @@ def play_video_with_controls(
             screen = pygame.display.set_mode(
                 (window_width, window_height + control_panel_height), pygame.RESIZABLE
             )
-            pygame.display.set_caption(GETPIXELVIDEO_WINDOW_TITLE)
+            apply_window_title(video_path, fps)  # the FPS may have just changed
             pygame.display.flip()
         return status
 
@@ -7557,9 +7589,7 @@ def play_video_with_controls(
         )
         if mf_timeline and slider_width > 0:
             for px in range(slider_width):
-                f0 = int(px * denom_frames / slider_width)
-                f1 = int((px + 1) * denom_frames / slider_width)
-                f1 = max(f0 + 1, min(f1, denom_frames))
+                f0, f1 = scrub_column_frame_range(px, slider_width, denom_frames)
                 lo_sel = bisect.bisect_left(mf_selected, f0)
                 selected_here = lo_sel < len(mf_selected) and mf_selected[lo_sel] < f1
                 if selected_here:
@@ -7577,7 +7607,9 @@ def play_video_with_controls(
                     (slider_margin_left + px, heat_y),
                     (slider_margin_left + px, heat_y + heat_h - 1),
                 )
-        cur_strip_x = slider_margin_left + int((frame_count / denom_frames) * slider_width)
+        cur_strip_x = slider_margin_left + scrub_x_from_frame(
+            frame_count, slider_width, denom_frames
+        )
         pygame.draw.line(
             control_surface,
             (255, 220, 70),
@@ -7591,7 +7623,9 @@ def play_video_with_controls(
             (60, 60, 60),
             (slider_margin_left, slider_y, slider_width, slider_height),
         )
-        slider_pos = slider_margin_left + int((frame_count / denom_frames) * slider_width)
+        slider_pos = slider_margin_left + scrub_x_from_frame(
+            frame_count, slider_width, denom_frames
+        )
         pygame.draw.circle(
             control_surface,
             (255, 255, 255),
@@ -15431,7 +15465,7 @@ def play_video_with_controls(
                 if new_h > control_panel_height:
                     window_width, window_height = new_w, new_h - control_panel_height
                     screen = pygame.display.set_mode((new_w, new_h), pygame.RESIZABLE)
-                    pygame.display.set_caption(GETPIXELVIDEO_WINDOW_TITLE)
+                    apply_window_title(video_path, fps)
 
             elif event.type == pygame.KEYDOWN:
                 if (
@@ -16338,7 +16372,7 @@ def play_video_with_controls(
                     screen = pygame.display.set_mode(
                         (window_width, window_height + control_panel_height), pygame.RESIZABLE
                     )
-                    pygame.display.set_caption(GETPIXELVIDEO_WINDOW_TITLE)
+                    apply_window_title(video_path, fps)
 
                 # Save & Export Hub hotkey (Ctrl+S)
                 elif event.key == pygame.K_s and (pygame.key.get_mods() & pygame.KMOD_CTRL):
@@ -16810,11 +16844,11 @@ def play_video_with_controls(
                             else max(1, frame_count + 1)
                         )
                         # Map slider position proportionally; clamp when total_frames unknown
-                        frame_count = int((rel_x / slider_width) * denom_frames)
                         if total_frames and total_frames > 0:
-                            frame_count = max(0, min(frame_count, total_frames - 1))
+                            # Both ends inclusive: the right end of the bar is the last frame.
+                            frame_count = scrub_frame_from_x(rel_x, slider_width, total_frames)
                         else:
-                            frame_count = max(0, frame_count)
+                            frame_count = max(0, int((rel_x / slider_width) * denom_frames))
                         paused = True
                 else:
                     # Clique na área do vídeo
@@ -17457,11 +17491,11 @@ def play_video_with_controls(
                     rel_x = max(0, min(rel_x, slider_width))
                     tf_int = int(total_frames or 0)
                     denom_frames = tf_int if tf_int > 0 else max(1, frame_count + 1)
-                    frame_count = int((rel_x / slider_width) * denom_frames)
                     if tf_int > 0:
-                        frame_count = max(0, min(frame_count, tf_int - 1))
+                        # Both ends inclusive: dragging to the right end shows the last frame.
+                        frame_count = scrub_frame_from_x(rel_x, slider_width, tf_int)
                     else:
-                        frame_count = max(0, frame_count)
+                        frame_count = max(0, int((rel_x / slider_width) * denom_frames))
                     paused = True
                 elif dragging_marker_timeline:
                     mx = event.pos[0]
@@ -19091,6 +19125,42 @@ def sorted_frames_with_visible_markers(
     return out
 
 
+def scrub_frame_from_x(rel_x: float, width: int, total_frames: int) -> int:
+    """Frame under ``rel_x`` px of a scrub bar ``width`` px wide, both ends inclusive.
+
+    Frame 0 sits at the left end (``rel_x`` 0) and frame ``total_frames - 1`` at the right
+    end (``rel_x`` ``width``), so the thumb can reach the last frame. The old map
+    (``rel_x / width * total_frames``) put the last frame at ``(N - 1) / N`` of the bar: the
+    thumb stopped one frame short of the end. Result clamped to ``[0, total_frames - 1]``.
+    """
+    if width <= 0 or total_frames <= 1:
+        return 0
+    rel = max(0.0, min(float(rel_x), float(width)))
+    return max(0, min(int(rel / width * (total_frames - 1) + 0.5), total_frames - 1))
+
+
+def scrub_x_from_frame(frame: int, width: int, total_frames: int) -> int:
+    """Pixel (0..``width``) of ``frame`` on the scrub bar; inverse of :func:`scrub_frame_from_x`."""
+    if width <= 0 or total_frames <= 1:
+        return 0
+    f = max(0, min(int(frame), total_frames - 1))
+    return int(f / (total_frames - 1) * width + 0.5)
+
+
+def scrub_column_frame_range(px_col: int, width: int, total_frames: int) -> tuple[int, int]:
+    """Frames ``[f0, f1)`` that bar column ``px_col`` stands for (every frame in one column).
+
+    Same map as :func:`scrub_frame_from_x`: a column owns the frames from its own frame up to,
+    not including, the frame of the next column; the last column also owns the last frame.
+    Never empty, so the marker strip stays filled when the bar is wider than the video.
+    """
+    f0 = scrub_frame_from_x(px_col, width, total_frames)
+    f1 = (
+        total_frames if px_col >= width - 1 else scrub_frame_from_x(px_col + 1, width, total_frames)
+    )
+    return f0, max(f0 + 1, min(f1, total_frames))
+
+
 def frame_index_from_marker_timeline_x(
     *,
     mouse_x: int,
@@ -19110,16 +19180,13 @@ def frame_index_from_marker_timeline_x(
     rel_xx = float(mouse_x - strip_left)
     rel_xx = max(0.0, min(rel_xx, float(strip_width)))
     px_col = min(strip_width - 1, int(rel_xx))
-    f0 = int(px_col * denom_frames / strip_width)
-    f1 = int((px_col + 1) * denom_frames / strip_width)
-    f1 = max(f0 + 1, min(f1, denom_frames))
+    f0, f1 = scrub_column_frame_range(px_col, strip_width, denom_frames)
     lo = bisect.bisect_left(marked_sorted, f0)
     hi = bisect.bisect_left(marked_sorted, f1)
     segment = marked_sorted[lo:hi]
     if segment:
         return segment[len(segment) // 2]
-    target = int((rel_xx / strip_width) * denom_frames)
-    return max(0, min(target, denom_frames - 1))
+    return scrub_frame_from_x(rel_xx, strip_width, denom_frames)
 
 
 def load_coordinates_from_file(total_frames, video_width=None, video_height=None):

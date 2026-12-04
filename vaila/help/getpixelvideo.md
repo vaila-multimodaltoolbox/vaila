@@ -6,7 +6,7 @@ The Pixel Coordinate Tool (`getpixelvideo.py`) is a comprehensive video annotati
 
 **Version:** 0.4.19
 **Date:** 22 July 2025
-**Updated:** 24 November 2026
+**Updated:** 04 December 2026
 **Authors:** Prof. Dr. Paulo R. P. Santiago, Rafael L. M. Monteiro  
 **Project:** *vailá* - Multimodal Toolbox
 
@@ -36,7 +36,7 @@ it does not create train/val/test splits. See the FreeKiki help page for ingest.
 
 - **VISUAL / INSERT editor modes (v0.4.2):** Opens in **VISUAL** (safe browse — no marker edits). **Ctrl+I** or the **VISUAL/INSERT** toolbar button switches to **INSERT** for normal marking. **Ctrl+Z** undoes discrete marker edits (INSERT). **Restore** reverts to session open or the last successful **Save**; discarded when you quit.
 
-- **Centered letterbox viewport:** When the fitted video is smaller than the window (common for portrait clips), the frame is centered so you can mark points in the black margins on *all* sides — left and top included, not only right/bottom. Still frames that differ in size from the session canvas are fit with black bars (never stretched). Version/date appear only in the OS window title (`vailá getpixelvideo — Update: … Version: …`), not overlaid on the video.
+- **Centered letterbox viewport:** When the fitted video is smaller than the window (common for portrait clips), the frame is centered so you can mark points in the black margins on *all* sides — left and top included, not only right/bottom. Still frames that differ in size from the session canvas are fit with black bars (never stretched). The video file name, its FPS, the version and the date appear only in the OS window title (`vailá getpixelvideo — clip.mp4 · 29.97 fps — Update: … Version: …`), not overlaid on the video.
 
 - **Frame numbers in videos with dropped frames (v0.4.15):** Network cameras sometimes drop frames, leaving gaps in the timestamps. A frame's number is its timestamp (round(t × fps), first frame 0), the same paused, stepping, or playing; before, OpenCV numbered paused frames by timestamp and playing frames one by one, so points drifted by the number of dropped frames after a gap. A dropped number shows the previous image. When an MP4 reports a lower average rate only because of the drops, the nominal rate is used. Tools that count frames while reading (Markerless 2D, Video to PNG) still number frames after a drop differently; make a constant-frame-rate copy (`ffmpeg -i in.mp4 -fps_mode cfr -r 30 -c:v libx264 -crf 12 out.mp4`) when their CSVs must match.
 
@@ -859,6 +859,11 @@ Built-in backup system for data safety:
 - **Project repository:** https://github.com/vaila-multimodaltoolbox/vaila
 
 ## Version History
+
+### Version 0.4.19 (4 December 2026) — Frame bar reaches the last frame; file name and FPS in the title
+
+- The window title now starts with the **video file name and its FPS**: `vailá getpixelvideo — clip.mp4 · 29.97 fps — Update: … Version: …`. The folder is not shown; an image-sequence folder shows its own name. The title follows the FPS you set with **I** and survives resizing.
+- The frame bar (scrub slider) maps frame 0 to its left end and the **last frame to its right end**. Before, the last frame was drawn at `(N − 1) / N` of the bar, so the thumb stopped one frame short of the end (a 44-frame clip on a 2352 px bar stopped 54 px short). The thumb, the click, the drag and the marker strip above the bar share the new map. Play and the frame numbering are unchanged.
 
 ### Version 0.4.19 (23 November 2026) — Kick Measure
 

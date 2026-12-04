@@ -157,7 +157,7 @@
         <div class="version-info">
             <strong>Versão:</strong> 0.4.19<br>
             <strong>Data:</strong> 28 de Maio de 2026<br>
-            <strong>Atualizado:</strong> 24 de Novembro de 2026<br>
+            <strong>Atualizado:</strong> 04 de Dezembro de 2026<br>
             <strong>Autores:</strong> Prof. Dr. Paulo R. P. Santiago, Rafael L. M. Monteiro<br>
             <strong>Projeto:</strong> <i>vailá</i> - Multimodal Toolbox<br>
             <strong>Novo na 0.5.0:</strong> <strong>F9</strong> exporta dataset YOLO-pose a partir dos marcadores
@@ -995,6 +995,12 @@ uv run --no-sync vaila/freekiki.py kick-measure PASTA [--camera reference|other]
 
         <section id="changelog">
             <h2>11. Histórico de Versões</h2>
+
+            <h3>Versão 0.4.19 (4 de Dezembro de 2026) &mdash; A barra de quadros chega ao último quadro; nome do arquivo e FPS no título</h3>
+<ul>
+  <li>O título da janela agora começa com o <strong>nome do arquivo de vídeo e o seu FPS</strong>: <code>vailá getpixelvideo &mdash; clip.mp4 &middot; 29.97 fps &mdash; Update: … Version: …</code>. A pasta não aparece; uma pasta de imagens mostra o próprio nome. O título acompanha o FPS que você define com <strong>I</strong> e continua ao redimensionar a janela.</li>
+  <li>A barra de quadros (slider) leva o quadro 0 ao extremo esquerdo e o <strong>último quadro ao extremo direito</strong>. Antes, o último quadro era desenhado em <code>(N &minus; 1) / N</code> da barra, então o botão parava um quadro antes do fim (num vídeo de 44 quadros em uma barra de 2352 px, 54 px antes). O botão, o clique, o arraste e a faixa de marcadores acima da barra usam o mesmo mapa. O Play e a numeração dos quadros não mudam.</li>
+</ul>
 
             <h3>Versão 0.4.19 (23 de Novembro de 2026) &mdash; Kick Measure</h3>
 <ul>
