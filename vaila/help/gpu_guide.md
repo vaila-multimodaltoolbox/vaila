@@ -1,5 +1,8 @@
 # Dynamic Hardware Optimization & GPU Diagnostic Guide
 
+Version: 0.4.19  
+Updated: 06 December 2026
+
 *vailá* is designed to adapt intelligently to the hardware it runs on. Whether you are using a high-end workstation with an RTX 4090 or a sleek laptop with limited graphic memory, the toolbox automatically configures itself for the best possible performance.
 
 ---
@@ -29,6 +32,9 @@ The diagnostic suite validates the entire AI and GPU stack across 5 target areas
    - `torch.cuda.is_available()` check.
    - GPU device detection, Compute capability, and VRAM memory.
    - CUDA MatMul tensor allocation smoke test.
+   - **torchvision CUDA NMS** smoke test (`torchvision.ops.nms` on GPU) — catches wheels
+     built without this GPU's architecture (e.g. cu129 on RTX 50xx / sm_120: matmul OK,
+     YOLO NMS fails with "no kernel image is available").
    - `nvidia-smi` presence and driver status.
 
 2. **markerless2d_yolo26.py (2D Pose)**:
@@ -62,9 +68,26 @@ The diagnostic suite validates the entire AI and GPU stack across 5 target areas
 If the diagnostic report indicates errors or missing dependencies, apply the relevant command below:
 
 ### 1. Switch Hardware Template (Linux / Windows CUDA)
+
+PyTorch CUDA wheels are selected by **uv dependency group** (one portable
+`pyproject.toml` / `uv.lock`):
+
+| Group | Wheels | When |
+| :--- | :--- | :--- |
+| `cuda` | cu130 + TensorRT | NVIDIA driver **≥ 580** (includes Blackwell sm_120 / RTX 50xx) |
+| `cuda129` | cu129 + TensorRT | Legacy drivers **&lt; 580** (no sm_120 in torchvision → YOLO/NMS fails on RTX 50xx) |
+| `cpu` | CPU / macOS Metal | Default / no NVIDIA |
+
+`bin/setup_pyproject.sh` / `.ps1` with `--target=cuda` auto-picks `cuda` or
+`cuda129` from the installed driver major version.
+
 ```bash
-# Linux CUDA Workstation (RTX 4090 / 3090 / Ada / Blackwell)
+# Linux CUDA Workstation (RTX 4090 / 3090 / Ada / Blackwell) — prefers cu130 when driver ≥ 580
 bash bin/setup_pyproject.sh --target=cuda --extras=sam,fifa,sapiens --yes
+
+# Force legacy cu129 (only if driver < 580 and you cannot update)
+bash bin/setup_pyproject.sh --target=cuda129 --extras=sam,fifa,sapiens --yes
+# or: uv sync --no-group cpu --group cuda129 --extra sam --extra fifa --extra sapiens
 
 # Windows CUDA Workstation
 pwsh bin/setup_pyproject.ps1 -Target cuda -Extras gpu,sam,fifa,sapiens -Yes
@@ -87,7 +110,7 @@ bash bin/setup_fifa_sam3d.sh
 `uv run` **auto-syncs the project with the default dependency groups (`dev` + `cpu`)**
 before it runs anything. On a CUDA machine that silently does two destructive things:
 
-1.  it replaces the `torch`/`torchvision`/`torchaudio` **cu128** wheels with the **CPU**
+1.  it replaces the `torch`/`torchvision`/`torchaudio` **CUDA** wheels with the **CPU**
     ones, so `torch.cuda.is_available()` starts returning `False`; and
 2.  it uninstalls the `sapiens` editable install, because `uv pip install -e` registers
     it outside `uv.lock` — after which `import sapiens` fails.
@@ -182,6 +205,20 @@ If your report shows `Mode: LITE` or `CUDA Available: False` but you have an NVI
 1.  Run the **GPU Test** button in the `vaila.py` footer or run `uv run --no-sync python vaila/gputest.py`.
 2.  Ensure you have the latest **NVIDIA Drivers** installed (`nvidia-smi`).
 3.  Ensure you activated the CUDA template (`bash bin/setup_pyproject.sh --target=cuda --extras=sam,fifa,sapiens --yes`).
+
+### "torchvision has no CUDA kernels" / YOLO NMS fails on RTX 50xx
+If **GPU Test** reports a torchvision CUDA NMS failure (or Ultralytics NMS raises
+`no kernel image is available for execution on the device`) while plain CUDA matmul
+still passes:
+1.  You are on a **Blackwell** GPU (sm_120) with **cu129** wheels — torchvision cu129
+    has no sm_120 kernels.
+2.  **Fix:** upgrade the NVIDIA driver to **≥ 580**, then re-sync the `cuda` (cu130) group:
+    ```bash
+    bash bin/setup_pyproject.sh --target=cuda --extras=sam,fifa,sapiens --yes
+    # or: uv sync --no-group cpu --group cuda
+    ```
+3.  Re-run `uv run --no-sync python vaila/gputest.py` and confirm
+    `torchvision CUDA NMS Test: [OK]`.
 
 ### "Out of Memory" (OOM)
 If you get memory errors during Auto-Export on cards with limited VRAM:

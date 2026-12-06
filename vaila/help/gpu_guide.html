@@ -142,6 +142,7 @@
 <body>
 
     <h1>Dynamic Hardware Optimization & GPU Diagnostics</h1>
+    <p><em>Version: 0.4.19 · Updated: 06 December 2026</em></p>
 
     <p><span class="vaila-brand">vailá</span> is designed to adapt intelligently to the hardware it runs on. Whether you
         are using a high-end workstation with an RTX 4090 or a sleek laptop with limited graphic memory, the toolbox
@@ -164,7 +165,7 @@
     <h3>Tested Scripts & AI Models</h3>
     <div class="card">
         <ol>
-            <li><strong>PyTorch & CUDA Core:</strong> PyTorch version, CUDA runtime build version, <code>torch.cuda.is_available()</code>, GPU device properties, and CUDA MatMul tensor test.</li>
+            <li><strong>PyTorch & CUDA Core:</strong> PyTorch version, CUDA runtime build version, <code>torch.cuda.is_available()</code>, GPU device properties, CUDA MatMul tensor test, and <strong>torchvision CUDA NMS</strong> smoke test (<code>torchvision.ops.nms</code> on GPU — catches wheels without this GPU's architecture, e.g. cu129 on RTX 50xx / sm_120).</li>
             <li><strong>markerless2d_yolo26.py (2D Pose):</strong> Ultralytics YOLO module, pose weights (<code>yolo11n-pose.pt</code> / <code>yolo26*-pose.pt</code>), and 1-frame inference test.</li>
             <li><strong>yolov26track.py (Tracking & Markers):</strong> Object detection and tracking, linear assignment (<code>lap</code> / <code>lapx</code>), FFmpeg availability, and tracking smoke test.</li>
             <li><strong>sam3sapiens2.py (SAM 3 + Sapiens2):</strong> CUDA requirement, SAM 3 package & checkpoint, Sapiens2 repository & 1B pose weights.</li>
@@ -175,8 +176,42 @@
     <h2>🛠️ Common Fixes & Setup Commands</h2>
     <div class="card">
         <h3>1. Switch Hardware Template (Linux / Windows CUDA)</h3>
-        <pre><code># Linux CUDA Workstation (RTX 4090 / 3090 / Ada / Blackwell)
+        <p>PyTorch CUDA wheels are selected by <strong>uv dependency group</strong> (one portable
+        <code>pyproject.toml</code> / <code>uv.lock</code>):</p>
+        <table class="profile-table">
+            <thead>
+                <tr>
+                    <th>Group</th>
+                    <th>Wheels</th>
+                    <th>When</th>
+                </tr>
+            </thead>
+            <tbody>
+                <tr>
+                    <td><code>cuda</code></td>
+                    <td>cu130 + TensorRT</td>
+                    <td>NVIDIA driver <strong>≥ 580</strong> (includes Blackwell sm_120 / RTX 50xx)</td>
+                </tr>
+                <tr>
+                    <td><code>cuda129</code></td>
+                    <td>cu129 + TensorRT</td>
+                    <td>Legacy drivers <strong>&lt; 580</strong> (no sm_120 in torchvision → YOLO/NMS fails on RTX 50xx)</td>
+                </tr>
+                <tr>
+                    <td><code>cpu</code></td>
+                    <td>CPU / macOS Metal</td>
+                    <td>Default / no NVIDIA</td>
+                </tr>
+            </tbody>
+        </table>
+        <p><code>bin/setup_pyproject.sh</code> / <code>.ps1</code> with <code>--target=cuda</code> auto-picks
+        <code>cuda</code> or <code>cuda129</code> from the installed driver major version.</p>
+        <pre><code># Linux CUDA Workstation (RTX 4090 / 3090 / Ada / Blackwell) — prefers cu130 when driver ≥ 580
 bash bin/setup_pyproject.sh --target=cuda --extras=sam,fifa,sapiens --yes
+
+# Force legacy cu129 (only if driver &lt; 580 and you cannot update)
+bash bin/setup_pyproject.sh --target=cuda129 --extras=sam,fifa,sapiens --yes
+# or: uv sync --no-group cpu --group cuda129 --extra sam --extra fifa --extra sapiens
 
 # Windows CUDA Workstation
 pwsh bin/setup_pyproject.ps1 -Target cuda -Extras gpu,sam,fifa,sapiens -Yes</code></pre>
@@ -198,7 +233,7 @@ bash bin/setup_fifa_sam3d.sh</code></pre>
         silently does two destructive things:</p>
         <ol>
             <li>it replaces the <code>torch</code>/<code>torchvision</code>/<code>torchaudio</code>
-            <strong>cu128</strong> wheels with the <strong>CPU</strong> ones, so
+            <strong>CUDA</strong> wheels with the <strong>CPU</strong> ones, so
             <code>torch.cuda.is_available()</code> starts returning <code>False</code>; and</li>
             <li>it uninstalls the <code>sapiens</code> editable install, because
             <code>uv pip install -e</code> registers it outside <code>uv.lock</code> — after which
@@ -257,6 +292,43 @@ uv run --no-sync vaila/vaila_sapiens.py --download-weights --model 1b</code></pr
             </tr>
         </tbody>
     </table>
+
+    <h2>Troubleshooting</h2>
+    <div class="card">
+        <h3>"GPU Not Detected"</h3>
+        <p>If your report shows <code>Mode: LITE</code> or <code>CUDA Available: False</code> but you have an NVIDIA GPU:</p>
+        <ol>
+            <li>Run the <strong>GPU Test</strong> button in the <code>vaila.py</code> footer or run
+                <code>uv run --no-sync python vaila/gputest.py</code>.</li>
+            <li>Ensure you have the latest <strong>NVIDIA Drivers</strong> installed (<code>nvidia-smi</code>).</li>
+            <li>Ensure you activated the CUDA template
+                (<code>bash bin/setup_pyproject.sh --target=cuda --extras=sam,fifa,sapiens --yes</code>).</li>
+        </ol>
+
+        <h3>"torchvision has no CUDA kernels" / YOLO NMS fails on RTX 50xx</h3>
+        <p>If <strong>GPU Test</strong> reports a torchvision CUDA NMS failure (or Ultralytics NMS raises
+        <code>no kernel image is available for execution on the device</code>) while plain CUDA matmul
+        still passes:</p>
+        <ol>
+            <li>You are on a <strong>Blackwell</strong> GPU (sm_120) with <strong>cu129</strong> wheels —
+                torchvision cu129 has no sm_120 kernels.</li>
+            <li><strong>Fix:</strong> upgrade the NVIDIA driver to <strong>≥ 580</strong>, then re-sync the
+                <code>cuda</code> (cu130) group:
+                <pre><code>bash bin/setup_pyproject.sh --target=cuda --extras=sam,fifa,sapiens --yes
+# or: uv sync --no-group cpu --group cuda</code></pre>
+            </li>
+            <li>Re-run <code>uv run --no-sync python vaila/gputest.py</code> and confirm
+                <code>torchvision CUDA NMS Test: [OK]</code>.</li>
+        </ol>
+
+        <h3>"Out of Memory" (OOM)</h3>
+        <p>If you get memory errors during Auto-Export on cards with limited VRAM:</p>
+        <ul>
+            <li>The <strong>HIGH</strong> profile limits workspace to 2GB to prevent this, but other apps
+                (browser, background processes) might be using VRAM.</li>
+            <li><strong>Solution:</strong> Close other heavy applications before the first run of a large model.</li>
+        </ul>
+    </div>
 
     <a href="index.html" class="back-link">← Back to Main Help Index</a>
 

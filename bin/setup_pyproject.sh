@@ -13,8 +13,11 @@
 #
 #   cpu   -> torch/torchvision from https://download.pytorch.org/whl/cpu
 #            (on macOS: the PyPI wheel, which is the Metal/MPS build)
-#   cuda  -> the same pair from https://download.pytorch.org/whl/cu129 + tensorrt
-#            + nvidia-ml-py (NVIDIA only; not available on macOS)
+#   cuda  -> the same pair from https://download.pytorch.org/whl/cu130 + tensorrt
+#            + nvidia-ml-py (NVIDIA only; not available on macOS). Needs driver >= 580
+#            and is the only build with Blackwell (RTX 50xx, sm_120) torchvision kernels.
+#   cuda129 -> legacy fallback (cu129 wheels) picked automatically when the NVIDIA
+#            driver is < 580. torchvision cu129 lacks sm_120: update the driver instead.
 #
 # Cross-platform (bash): Linux, macOS, WSL, Git Bash / MSYS2 on Windows.
 # For native Windows PowerShell, use bin/setup_pyproject.ps1.
@@ -27,7 +30,7 @@
 #   bin/setup_pyproject.sh --help
 #
 # Flags:
-#   --target=auto|cpu|cuda     (default: auto; legacy names linux-cuda, win-cuda,
+#   --target=auto|cpu|cuda|cuda129 (default: auto; legacy names linux-cuda, win-cuda,
 #                              macos and gpu are still accepted)
 #   --extras=a,b,c     Comma-separated extras (sam, fifa, sapiens, upscaler, dev)
 #   --non-interactive  Do not prompt; use detected/given values
@@ -150,6 +153,13 @@ else
     GPU_INFO=""
 fi
 
+# CUDA wheel group: `cuda` (cu130, driver >= 580) or `cuda129` (legacy drivers).
+CUDA_GROUP="cuda"
+DRIVER_MAJOR="$(echo "$GPU_INFO" | awk -F, 'NF>1{gsub(/[ ]/,"",$2); split($2,a,"."); print a[1]}')"
+if [[ "$HAS_NVIDIA" == 1 && "$DRIVER_MAJOR" =~ ^[0-9]+$ && "$DRIVER_MAJOR" -lt 580 ]]; then
+    CUDA_GROUP="cuda129"
+fi
+
 # ---------- auto target selection ----------
 auto_target() {
     case "$OS" in
@@ -202,6 +212,14 @@ suggested_extras_for_target() {
     echo "$combined" | tr ' ' '\n' | awk 'NF && !seen[$0]++' | tr '\n' ' ' | sed 's/ $//'
 }
 
+case "$TARGET" in
+    cuda129|cuda12|legacy-cuda) TARGET="cuda"; CUDA_GROUP="cuda129" ;;
+    cuda|gpu|linux-cuda|win-cuda|nvidia)
+        if [[ "$CUDA_GROUP" == "cuda129" ]]; then
+            warn "NVIDIA driver ${DRIVER_MAJOR} < 580: using the legacy cu129 wheels (group cuda129)."
+            warn "RTX 50xx (Blackwell) needs driver >= 580 + cu130; update the driver for YOLO/NMS on GPU."
+        fi ;;
+esac
 TARGET="$(normalize_target "$TARGET")"
 if [[ "$TARGET" == "cuda" && "$OS" == "macos" ]]; then
     err "target 'cuda' is not available on macOS (no CUDA wheels); use --target=cpu."
@@ -239,7 +257,7 @@ ask() {
 
 if [[ "$NON_INTERACTIVE" != 1 && "$ACCEPT_DEFAULTS" != 1 ]]; then
     if ! ask "Use target '$TARGET'?" "Y"; then
-        echo "Available targets: cpu (CPU wheels / macOS Metal), cuda (NVIDIA CUDA 12.9)"
+        echo "Available targets: cpu (CPU wheels / macOS Metal), cuda (NVIDIA CUDA 13.0), cuda129 (legacy drivers < 580)"
         read -r -p "Pick target: " new_target
         TARGET="$(normalize_target "${new_target:-$TARGET}")"
         SUGGESTED_EXTRAS="$(suggested_extras_for_target "$TARGET")"
@@ -310,7 +328,7 @@ if [[ "$RUN_SYNC" == 1 ]]; then
     # drop it and request `cuda` (the two groups are declared as conflicting).
     GROUP_ARGS=()
     if [[ "$TARGET" == "cuda" ]]; then
-        GROUP_ARGS=(--no-group cpu --group cuda)
+        GROUP_ARGS=(--no-group cpu --group "$CUDA_GROUP")
     fi
     SYNC_CMD=(uv sync "${GROUP_ARGS[@]}")
     for e in $EXTRAS; do
@@ -431,7 +449,7 @@ else
     say ""
     say "Next, run manually:"
     GROUP_HINT=""
-    [[ "$TARGET" == "cuda" ]] && GROUP_HINT="--no-group cpu --group cuda "
+    [[ "$TARGET" == "cuda" ]] && GROUP_HINT="--no-group cpu --group $CUDA_GROUP "
     if [[ -n "$EXTRAS" ]]; then
         say "  uv sync ${GROUP_HINT}$(echo "$EXTRAS" | sed 's/[^ ][^ ]*/--extra &/g')"
     else

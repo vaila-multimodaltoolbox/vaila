@@ -2,7 +2,7 @@
 
 **App version (GUI/CLI banner):** 0.4.19 (see `vaila.py`). **Package version:** 0.4.19 (`[project].version` in `pyproject.toml`). **Python:** 3.12.x (pinned in-repo for `uv`).
 
-**Last updated:** 2026-12-04
+**Last updated:** 2026-12-06
 
 <p align="center">
   <img src="docs/images/vaila.png" alt="vailá Logo" width="300"/>
@@ -460,7 +460,7 @@ Com _vailá_, você é convidado a explorar, experimentar e criar sem restriçõ
 _vailá_ provides a comprehensive multimodal analysis framework organized into three main sections (Frames A, B, and C) that handle different aspects of biomechanical data processing:
 
 ```bash
-vailá - 04.Dec.2026 v0.4.19 (Python 3.12.16)
+vailá - 06.Dec.2026 v0.4.19 (Python 3.12.16)
                                              o
                                 _,  o |\  _,/
                           |  |_/ |  | |/ / |
@@ -611,7 +611,7 @@ _vailá_ ships **one portable `pyproject.toml` and one `uv.lock` for every compu
 | macOS Apple Silicon | `uv sync` | PyTorch PyPI wheel = Metal/MPS build |
 
 > **On a CUDA machine, never run a bare `uv run` or `uv sync --upgrade`.** Both
-> select the default groups (`dev` + `cpu`) and replace cu129 wheels with CPU ones
+> select the default groups (`dev` + `cpu`) and replace CUDA wheels with CPU ones
 > (`torch.cuda.is_available()` becomes `False`). Use `uv run --no-sync ...`,
 > `export UV_NO_SYNC=1`, or `bash bin/run_vaila.sh`. Explicit `uv sync --no-group cpu
 > --group cuda` is unaffected; the installers and `bin/setup_*` scripts already export
