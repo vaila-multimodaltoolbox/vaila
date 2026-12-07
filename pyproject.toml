@@ -199,7 +199,7 @@ packages = ["vaila"]
 # `bash bin/setup_pyproject.sh --target=cuda --full --upgrade --yes` instead.
 default-groups = ["dev", "cpu"]
 conflicts = [
-    [{ group = "cpu" }, { group = "cuda" }],
+    [{ group = "cpu" }, { group = "cuda" }, { group = "cuda129" }],
 ]
 # setuptools: neurokit2 caps setuptools<82, but 84.1.0 fixes GHSA-xmj3-9gf7-h52w.
 # pygame-ce (the `pygame` module) does not use pkg_resources, so 84.x is safe for it.
@@ -219,6 +219,11 @@ url = "https://download.pytorch.org/whl/cpu"
 explicit = true
 
 [[tool.uv.index]]
+name = "pytorch-cu130"
+url = "https://download.pytorch.org/whl/cu130"
+explicit = true
+
+[[tool.uv.index]]
 name = "pytorch-cu129"
 url = "https://download.pytorch.org/whl/cu129"
 explicit = true
@@ -226,11 +231,13 @@ explicit = true
 [tool.uv.sources]
 torch = [
     { index = "pytorch-cpu", group = "cpu", marker = "sys_platform != 'darwin'" },
-    { index = "pytorch-cu129", group = "cuda", marker = "sys_platform != 'darwin'" },
+    { index = "pytorch-cu130", group = "cuda", marker = "sys_platform != 'darwin'" },
+    { index = "pytorch-cu129", group = "cuda129", marker = "sys_platform != 'darwin'" },
 ]
 torchvision = [
     { index = "pytorch-cpu", group = "cpu", marker = "sys_platform != 'darwin'" },
-    { index = "pytorch-cu129", group = "cuda", marker = "sys_platform != 'darwin'" },
+    { index = "pytorch-cu130", group = "cuda", marker = "sys_platform != 'darwin'" },
+    { index = "pytorch-cu129", group = "cuda129", marker = "sys_platform != 'darwin'" },
 ]
 
 [tool.ruff]
@@ -306,7 +313,9 @@ dev = [
 # CPU-only laptop, an NVIDIA workstation, Windows and Apple Silicon:
 #
 #   uv sync                                # default: dev + cpu wheels
-#   uv sync --no-group cpu --group cuda    # NVIDIA (CUDA 12.9 wheels + TensorRT)
+#   uv sync --no-group cpu --group cuda    # NVIDIA (CUDA 13.0 wheels, driver >= 580; has Blackwell sm_120)
+#   uv sync --no-group cpu --group cuda129 # NVIDIA legacy drivers < 580 (CUDA 12.9 wheels; torchvision
+#                                          # cu129 has NO sm_120 kernels -> YOLO/NMS fails on RTX 50xx)
 #
 # macOS never uses the download.pytorch.org indexes (no wheels published there);
 # the sources below are marked `sys_platform != 'darwin'`, so Apple Silicon always
@@ -317,6 +326,12 @@ cpu = [
     "torchvision==0.28.0",
 ]
 cuda = [
+    "torch==2.13.0",
+    "torchvision==0.28.0",
+    "tensorrt; sys_platform != 'darwin'",
+    "nvidia-ml-py; sys_platform != 'darwin'",
+]
+cuda129 = [
     "torch==2.13.0",
     "torchvision==0.28.0",
     "tensorrt; sys_platform != 'darwin'",

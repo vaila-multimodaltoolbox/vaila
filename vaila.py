@@ -4400,14 +4400,53 @@ class Vaila(tk.Tk):
         )
 
 
+def _nvidia_driver_major() -> int | None:
+    """Return NVIDIA driver major version, or None if unavailable."""
+    if shutil.which("nvidia-smi") is None:
+        return None
+    try:
+        nv = subprocess.run(
+            ["nvidia-smi", "--query-gpu=driver_version", "--format=csv,noheader"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+        if nv.returncode != 0 or not nv.stdout.strip():
+            return None
+        major_s = nv.stdout.strip().splitlines()[0].strip().split(".", 1)[0]
+        return int(major_s) if major_s.isdigit() else None
+    except Exception:
+        return None
+
+
+def _preferred_cuda_group() -> str:
+    """Pick uv CUDA group: ``cuda`` (cu130) or legacy ``cuda129``.
+
+    Override with ``VAILA_CUDA_GROUP=cuda|cuda129``. Default: driver >= 580 →
+    ``cuda`` (cu130, Blackwell sm_120); older drivers → ``cuda129``.
+    """
+    override = os.environ.get("VAILA_CUDA_GROUP", "").strip().lower()
+    if override in ("cuda", "cuda129"):
+        return override
+    major = _nvidia_driver_major()
+    if major is not None and major < 580:
+        return "cuda129"
+    return "cuda"
+
+
 def _ensure_cuda_torch() -> None:
     """Detect NVIDIA GPU with CPU-only PyTorch and auto-fix.
 
     A bare ``uv run`` re-syncs the default groups (dev + cpu) and silently
     replaces CUDA wheels with CPU ones.  This guard detects the mismatch at
-    startup and re-runs ``uv sync --no-group cpu --group cuda`` to restore
-    the correct wheels, then re-execs ``vaila.py`` so the user never has to
+    startup and re-runs ``uv sync --no-group cpu --group cuda`` (or
+    ``cuda129`` on drivers < 580 / ``VAILA_CUDA_GROUP``) to restore the
+    correct wheels, then re-execs ``vaila.py`` so the user never has to
     run the full reinstall manually.
+
+    Already-working CUDA builds (``+cu129`` or ``+cu130``) are left alone —
+    upgrading cu129 → cu130 is opt-in via ``bin/setup_pyproject.sh`` or an
+    explicit ``uv sync --no-group cpu --group cuda``.
     """
     # Allow user opt-out if they explicitly want CPU execution on a GPU machine
     if os.environ.get("VAILA_FORCE_CPU", "").lower() in ("1", "true", "yes"):
@@ -4437,19 +4476,23 @@ def _ensure_cuda_torch() -> None:
 
     version = getattr(torch, "__version__", "")
     if "+cpu" not in version:
-        # Already a CUDA build (e.g. 2.11.0+cu128) → all good.
+        # Already a CUDA build (e.g. 2.13.0+cu129 / +cu130) → all good.
         # Also set UV_NO_SYNC to prevent future downgrades in this process tree.
         os.environ.setdefault("UV_NO_SYNC", "1")
         return
 
     # ---- Mismatch detected: NVIDIA GPU present but CPU-only torch ----
+    cuda_group = _preferred_cuda_group()
     print(
         "\n[bold yellow]⚠  CUDA wheel mismatch detected[/bold yellow]\n"
         f"   torch {version} is a CPU-only build, but NVIDIA GPU is present.\n"
         "   This usually happens when a bare [cyan]uv run[/cyan] re-synced the\n"
         "   default groups and silently replaced the CUDA wheels.\n"
     )
-    print("[bold cyan]>> Auto-fixing: restoring CUDA wheels...[/bold cyan]\n")
+    print(
+        f"[bold cyan]>> Auto-fixing: restoring CUDA wheels "
+        f"(group {cuda_group})...[/bold cyan]\n"
+    )
 
     # Determine which extras are currently installed so we don't lose them
     extras_flags: list[str] = []
@@ -4474,7 +4517,7 @@ def _ensure_cuda_torch() -> None:
         "--no-group",
         "cpu",
         "--group",
-        "cuda",
+        cuda_group,
         *extras_flags,
     ]
     print(f">> Running: {' '.join(sync_cmd)}\n")

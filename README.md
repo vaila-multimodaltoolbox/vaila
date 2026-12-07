@@ -598,7 +598,7 @@ _vailá_ uses **[uv](https://github.com/astral-sh/uv)**, an extremely fast Pytho
 - **Reliability:** Uses a strictly locked dependency file (`uv.lock`) ensuring that what runs on our machine runs on yours.
 - **Modern:** Built with Rust, following Python packaging standards (`pyproject.toml`).
 - **Dynamic Hardware Optimization:** Automatically detects hardware (NVIDIA GPU, Apple Silicon) and installs the matching PyTorch build — from the **same** `pyproject.toml` / `uv.lock` on every machine.
-- **Cross-Platform:** **Windows** (CUDA 12.1 + TensorRT where applicable), **Linux** (CUDA 12.9 + TensorRT), and **macOS** (Metal/MPS for the general PyTorch stack). **Exception:** [SAM 3 video](vaila/help/vaila_sam.md) (`vaila_sam.py`) requires **NVIDIA CUDA** at runtime — it does not use MPS and has no CPU-only path.
+- **Cross-Platform:** **Windows** / **Linux** (CUDA 13.0 + TensorRT when driver ≥ 580; legacy CUDA 12.9 via group `cuda129` for older drivers), and **macOS** (Metal/MPS for the general PyTorch stack). **Exception:** [SAM 3 video](vaila/help/vaila_sam.md) (`vaila_sam.py`) requires **NVIDIA CUDA** at runtime — it does not use MPS and has no CPU-only path.
 
 #### 🎯 Smart Configuration System
 
@@ -606,18 +606,19 @@ _vailá_ ships **one portable `pyproject.toml` and one `uv.lock` for every compu
 
 | Hardware | Command | What you get |
 |----------|---------|--------------|
-| Linux / Windows + NVIDIA | `uv sync --no-group cpu --group cuda` | PyTorch CUDA 12.9 wheels + TensorRT + `nvidia-ml-py` |
+| Linux / Windows + NVIDIA (driver ≥ 580) | `uv sync --no-group cpu --group cuda` | PyTorch CUDA 13.0 wheels + TensorRT + `nvidia-ml-py` (Blackwell sm_120) |
+| Linux / Windows + NVIDIA (driver &lt; 580) | `uv sync --no-group cpu --group cuda129` | PyTorch CUDA 12.9 legacy wheels (no sm_120 → YOLO/NMS fails on RTX 50xx) |
 | CPU-only laptop | `uv sync` | PyTorch CPU wheels |
 | macOS Apple Silicon | `uv sync` | PyTorch PyPI wheel = Metal/MPS build |
 
 > **On a CUDA machine, never run a bare `uv run` or `uv sync --upgrade`.** Both
-> select the default groups (`dev` + `cpu`) and replace cu129 wheels with CPU ones
+> select the default groups (`dev` + `cpu`) and replace CUDA wheels with CPU ones
 > (`torch.cuda.is_available()` becomes `False`). Use `uv run --no-sync ...`,
 > `export UV_NO_SYNC=1`, or `bash bin/run_vaila.sh`. Explicit `uv sync --no-group cpu
 > --group cuda` is unaffected; the installers and `bin/setup_*` scripts already export
 > `UV_NO_SYNC=1` after their sync.
 
-`[dependency-groups]` declares `cpu` and `cuda`, and `[tool.uv] conflicts` marks them mutually exclusive, so `uv.lock` stores **all** resolutions at once. A CUDA workstation and a CPU laptop therefore commit **byte-identical** `pyproject.toml` / `uv.lock` — `git pull`, `git commit` and `git push` never need a `git restore` first.
+`[dependency-groups]` declares `cpu`, `cuda` and `cuda129`, and `[tool.uv] conflicts` marks them mutually exclusive, so `uv.lock` stores **all** resolutions at once. A CUDA workstation and a CPU laptop therefore commit **byte-identical** `pyproject.toml` / `uv.lock` — `git pull`, `git commit` and `git push` never need a `git restore` first.
 
 **Developers / second machine:** the **unified interactive bootstrap** auto-detects OS + NVIDIA + arch and runs the right `uv sync` (it never rewrites tracked files):
 
@@ -630,7 +631,7 @@ bash bin/setup_pyproject.sh --target=cuda --full --upgrade --yes  # Upgrade lock
 pwsh bin/setup_pyproject.ps1 -Target cuda -Full -Upgrade -Yes     # Same on Windows
 ```
 
-Flags: `--target=auto|cpu|cuda`, `--full`, `--extras=a,b,c`, `--non-interactive`, `--yes`, `--lock`, `--upgrade`, `--no-sync`, `--help` (legacy `linux-cuda` / `win-cuda` / `macos` target names still accepted). `--upgrade` updates the shared `uv.lock`; normal setup leaves tracked files unchanged. See **[AGENTS.md](AGENTS.md)** for the full hybrid workflow.
+Flags: `--target=auto|cpu|cuda|cuda129`, `--full`, `--extras=a,b,c`, `--non-interactive`, `--yes`, `--lock`, `--upgrade`, `--no-sync`, `--help` (legacy `linux-cuda` / `win-cuda` / `macos` target names still accepted). With NVIDIA, `auto`/`cuda` picks cu130 when the driver is ≥ 580, else legacy `cuda129`. `--upgrade` updates the shared `uv.lock`; normal setup leaves tracked files unchanged. See **[AGENTS.md](AGENTS.md)** for the full hybrid workflow.
 
 **How it works (step-by-step):**
 
