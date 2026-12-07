@@ -6,7 +6,7 @@ The Pixel Coordinate Tool (`getpixelvideo.py`) is a comprehensive video annotati
 
 **Version:** 0.4.19
 **Date:** 22 July 2025
-**Updated:** 04 December 2026
+**Updated:** 07 December 2026
 **Authors:** Prof. Dr. Paulo R. P. Santiago, Rafael L. M. Monteiro  
 **Project:** *vailá* - Multimodal Toolbox
 
@@ -526,7 +526,7 @@ The camera of every frame (the DLT3D of the pipeline, or a camera solved with a 
 
 1. **Calib**: frames per calibration source, the source of this frame, **Field lines** on/off.
 2. **Layers**: **Boxes**, **Pose 2D**, **Ball**, **Labels**; role chips (all / kicker / keeper / team A / team B / referee / selected); the people list with checkboxes (a click on a player in the video selects it). **Ball → marker p0 (edit / AI Track)** puts the ball track into p0 only when you press it.
-3. **Metrics**: pick a person and a metric (speed on the pitch, distance to the ball or to another person, height of a body point, jump height, speed of a body point), **+ Add metric**; the value now / max shows on the panel and above the player. **Measure by hand** starts the Quick Measure modes below.
+3. **Metrics**: pick a person and a metric (speed on the pitch, distance to the ball or to another person, height of a body point, jump height, speed of a body point), **+ Add metric**; the value now / max shows on the panel and above the player. The speed unit has 3 states (**m/s and km/h together**, **m/s**, **km/h**; default: both): the **Spd** toolbar button and the step-3 buttons are one control. It sets how speeds are shown on the panel, video labels and mode-8 HUD — CSVs stay in m/s. **Measure by hand** starts the Quick Measure modes below.
 4. **Export**: mkvis3d C3D, Blender BVH + script, metrics CSV or all, into `<kick_analysis>/processed_kickmeasure_<date_time>/`; the terminal prints the equivalent `python -m vaila.kick_measure ... --export-scene ...` command.
 
 Keys, in MEASURE (`Q`):
@@ -608,6 +608,7 @@ Current speed is shown in the top-right corner of the window. Speed resets to 1�
 | **O** or **S**  | Toggle Sequential mode (Normal mode only)        |
 | **P**           | Toggle Persistence mode                           |
 | **I** / **FPS … Hz** button | Set video FPS manually in Hz (decimal or fraction); updates timestamps and Quick Measure time-based metrics |
+| **Spd** button (next to FPS) | Speed unit: m/s and km/h together → m/s → km/h (start with `--speed-unit`) |
 | **L**           | Toggle Labeling mode (Bounding Boxes)             |
 | **G**           | Toggle Guide (**visual** overlay for template; `V` toggles map) |
 | **Shift+G**     | Toggle Geo Homog wireframe overlay (after a Geo Homog run) |
@@ -859,6 +860,21 @@ Built-in backup system for data safety:
 - **Project repository:** https://github.com/vaila-multimodaltoolbox/vaila
 
 ## Version History
+
+### Version 0.4.19 (7 December 2026) — Speed in m/s and km/h together, with a button
+
+- New toolbar button **Spd** (top row, right after **FPS**; always there, with or without a Kick run). Each click goes **m/s · km/h → m/s → km/h → m/s · km/h** (default: both). The footer says the new state and the terminal prints `>> vaila/getpixelvideo: speed unit -> ...`.
+- Speed values (Quick Measure velocity / acceleration badges, Kick metrics on the panel and above the players, ball speed, the mode-8 HUD) show **both units** (`11.2 m/s (40.3 km/h)`) or the one chosen. The Kick panel step-3 unit buttons (now three) and the toolbar button are the same state.
+- `--speed-unit {both,m/s,km/h}` opens in that state; it survives **F8** (opening another video).
+- Stored values, the results CSV and every export stay in **m/s**.
+
+### Version 0.4.19 (6 December 2026) — Kick Measure: ball speed, own DLT, 3D export
+
+- Kick panel: the ball is an **actor** (the **BALL** row above the people list, or a click on the ball in the video). Speed, **Position on the pitch** (x, y m) and distance to a person work for it, with a position on **every** frame (the flight frames that `ball_3d.csv` leaves empty come from the pixel track, marked `~`). While the ball is the active actor, a click on the video places it (marker p0) and the metrics and the export follow.
+
+- Kick panel step 3: metric **Ball speed** (no person needed, written next to the ball) and **Ball track → plane**, which puts the whole ball track into the plane of the line of mode `8` (s, z, 3D speed, acceleration with no click per frame).
+- Kick panel step 1: **Load DLT2D / DLT3D...** loads a fixed-camera `.dlt3d` / `.dlt2d` (one row) or a per-frame file for the free measures; **Back to the run camera** undoes it.
+- Export: when the run has no `<stem>_3d_*` folder, the newest one next to the video is used or you pick it; a failed export no longer leaves an empty `processed_kickmeasure_*` folder.
 
 ### Version 0.4.19 (4 December 2026) — Frame bar reaches the last frame; file name and FPS in the title
 

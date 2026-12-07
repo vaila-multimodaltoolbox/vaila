@@ -11,7 +11,7 @@ Author: Paulo Roberto Pereira Santiago
 Email: paulosantiago@usp.br
 Version: 0.4.19
 Created: 23 November 2026
-Update Date: 24 November 2026
+Update Date: 07 December 2026
 
 Description:
     Pure logic (no GUI) behind the "Kick Measure" tools of getpixelvideo/quickmeasure: open a
@@ -55,8 +55,11 @@ Description:
       :func:`field_segments_px` (pitch lines + centre circle projected on a frame);
     * metrics per frame on a person: :func:`metric_series` -> :class:`MetricSeries` for the kinds
       in :data:`METRIC_KINDS` (``speed``, ``distance_ball``, ``distance_person``, ``height_kpt``,
-      ``jump``, ``kpt_speed``) on top of :func:`person_ground_series`, :func:`ball_ground_series`
-      and :func:`body_point_series` (3D points of :data:`BODY_POINTS`);
+      ``jump``, ``kpt_speed``, ``ball_speed``) on top of :func:`person_ground_series`,
+      :func:`ball_ground_series` (``ball_3d.csv`` or, without it, the ball track on the grass
+      plane: :func:`ball_projected_series`) and :func:`body_point_series` (3D points of
+      :data:`BODY_POINTS`); :func:`resolve_threed_dir` finds the ``<stem>_3d_*`` folder of a run
+      whose pipeline stopped before the 3D stage;
     * export of a scene: :func:`export_scene` writes a C3D (+ CSV) for the mkvis3d viewer
       (:func:`find_mkvis3d`, :func:`mkvis3d_argv`), a BVH per person with a ball path, pitch lines
       and a plain ``bpy`` companion script for Blender, and the metrics table.
@@ -112,7 +115,11 @@ __all__ = [
     "PersonInfo",
     "SpinResult",
     "acceleration_series",
+    "BALL_ID",
     "ball_ground_series",
+    "ball_ground_source",
+    "ball_projected_series",
+    "resolve_threed_dir",
     "body_point_series",
     "FRAME_CAL_SUFFIX",
     "OVERLAY_MARGINS",
@@ -2206,7 +2213,9 @@ class KickMeasureRun:
     (``camera_name`` ``"reference"`` or ``"other"``); ``threed`` its 3D folder, ``predict`` its
     detect run; ``fps``, ``n_frames``, ``width``, ``height`` of the video; ``cameras`` the
     :class:`CameraTrack`; ``ball_uv`` ``{frame: (u, v)}`` the ball in pixels and ``ball_source``
-    where it came from; ``people`` ``{frame: [Person, ...]}``; ``warnings`` what was missing.
+    where it came from; ``ball_hand`` the frames where the user moved the ball by hand (they win
+    over ``ball_3d.csv`` in :func:`ball_field_track`); ``people`` ``{frame: [Person, ...]}``;
+    ``warnings`` what was missing.
     """
 
     run_dir: Path
@@ -2222,6 +2231,7 @@ class KickMeasureRun:
     cameras: CameraTrack
     ball_uv: dict[int, tuple[float, float]] = field(default_factory=dict)
     ball_source: str = ""
+    ball_hand: tuple[int, ...] = ()
     people: dict[int, list[Person]] = field(default_factory=dict)
     warnings: list[str] = field(default_factory=list)
 
@@ -2333,6 +2343,35 @@ def _kick_camera(run: Path, camera: str) -> dict:
         "threed": run / f"{stem}_3d_{status.get('ts', '')}",
         "predict": None if predict is None else Path(predict),
     }
+
+
+def resolve_threed_dir(run_dir, video, stem: str, nominal) -> Path:
+    """The ``<stem>_3d_<ts>`` folder that holds the 3D data of a kick run.
+
+    Signature: ``resolve_threed_dir(run_dir, video, stem, nominal) -> Path``. ``nominal`` is the
+    folder the run's own timestamp names; it is returned when it exists. A run whose pipeline
+    stopped before the 3D stage has no such folder (``pipeline_status.json`` lists only detect,
+    sam, cameras), while the 3D of the same video sits next to the video or beside the run. Then
+    the newest ``<stem>_3d_*`` folder (video folder, run folder, run parent) that holds
+    ``poses_3d_on_field.csv`` or ``ball_3d.csv`` is returned; ``nominal`` again when none does.
+    """
+    nominal = Path(nominal)
+    if nominal.is_dir():
+        return nominal
+    roots: list[Path] = []
+    for base in (Path(video).parent, Path(run_dir), Path(run_dir).parent):
+        if base not in roots and base.is_dir():
+            roots.append(base)
+    found: list[Path] = []
+    for base in roots:
+        for cand in base.glob(f"{stem}_3d_*"):
+            if cand.is_dir() and (
+                (cand / "poses_3d_on_field.csv").is_file() or (cand / "ball_3d.csv").is_file()
+            ):
+                found.append(cand)
+    if not found:
+        return nominal
+    return max(found, key=lambda c: (c.stat().st_mtime, c.name))
 
 
 def load_field_template(threed: Path | None = None) -> np.ndarray:
@@ -2525,6 +2564,10 @@ def load_kick_measure_run(
         raise ValueError(f"{run.name} has no detect run for {cam['stem']}")
     predict = Path(predict)
     warnings: list[str] = []
+    threed = resolve_threed_dir(run, cam["video"], str(cam["stem"]), cam["threed"])
+    if threed != Path(cam["threed"]):
+        cam = {**cam, "threed": threed}
+        warnings.append(f"3D folder not in the run: using {threed}")
 
     dlt_path = predict / f"{cam['stem']}.dlt3d"
     if not dlt_path.is_file():
@@ -2616,7 +2659,18 @@ def load_kick_measure_run(
 # People, 2D poses, pitch lines (what the Kick Measure panel draws and lists)
 # ----------------------------------------------------------------------------------------------
 
-METRIC_KINDS = ("speed", "distance_ball", "distance_person", "height_kpt", "jump", "kpt_speed")
+METRIC_KINDS = (
+    "speed",
+    "position",
+    "distance_ball",
+    "distance_person",
+    "height_kpt",
+    "jump",
+    "kpt_speed",
+    "ball_speed",
+)
+BALL_ID = -1  # the ball as an actor (``ball_speed``, ``speed``, ``position``...): no SAM id
+_BALL_REFUSED_KINDS = ("height_kpt", "jump", "kpt_speed")  # body-point metrics: not for the ball
 BODY_POINTS: dict[str, tuple[str, ...]] = {  # name -> MHR70 keypoint names (averaged)
     "pelvis": ("left-hip", "right-hip"),
     "head": ("nose",),
@@ -2963,6 +3017,7 @@ class MetricSeries:
     unit: str
     values: np.ndarray
     source: str = ""
+    values_y: np.ndarray | None = None  # ``position``: ``values`` is x, this is y (m on the pitch)
 
     def at(self, frame: int) -> float:
         """Value in ``frame`` (NaN outside the video or where missing)."""
@@ -3060,7 +3115,10 @@ def _ground_candidates(run: KickMeasureRun, pid: int) -> dict[str, np.ndarray]:
 
 def person_ground_source(run: KickMeasureRun, pid: int) -> tuple[np.ndarray, str]:
     """``(series, source)`` of :func:`person_ground_series`; ``source`` is ``""`` when no source
-    has a valid frame (the series is then all NaN)."""
+    has a valid frame (the series is then all NaN). ``pid == BALL_ID`` is the ball
+    (:func:`ball_ground_source`)."""
+    if int(pid) == BALL_ID:
+        return ball_ground_source(run)
     cands = _ground_candidates(run, pid)
     if not cands:
         return np.full((int(run.n_frames), 2), math.nan), ""
@@ -3085,9 +3143,75 @@ def person_ground_series(run: KickMeasureRun, pid: int) -> np.ndarray:
     return person_ground_source(run, pid)[0]
 
 
+def ball_projected_series(run: KickMeasureRun, z: float = BALL_RADIUS_M) -> np.ndarray:
+    """Ball position on the pitch ``(n_frames, 2)`` metres from its pixel track ``run.ball_uv``.
+
+    Each pixel is cut with the plane at height ``z`` (default: the ball resting on the grass) by
+    the camera of its frame; frames whose camera is ``approximate`` are skipped (a copy of a
+    neighbour that does not follow the pan). NaN where the ball or the camera is missing. A ball
+    in the air is not on that plane: the horizontal position is then biased (use the line plane
+    of Quick Measure mode 8 for flights).
+    """
+    n = int(run.n_frames)
+    out = np.full((n, 2), math.nan)
+    for f, (u, v) in run.ball_uv.items():
+        f = int(f)
+        if not 0 <= f < n or run.cameras.is_approximate(f):
+            continue
+        g = run.cameras.ground_point(f, float(u), float(v), float(z))
+        if np.all(np.isfinite(g[:2])):
+            out[f] = (float(g[0]), float(g[1]))
+    return out
+
+
+def ball_field_track(run: KickMeasureRun) -> tuple[np.ndarray, np.ndarray]:
+    """Ball position on the pitch, one source per frame: ``(xy (n_frames, 2) m, src (n_frames,))``.
+
+    ``src`` is ``"hand"`` (a frame of ``run.ball_hand``: the user moved the ball, so the pixel
+    track cut with the grass plane wins over a stale ``ball_3d.csv`` row), ``"ball_3d"`` (on-field
+    row of ``ball_3d.csv``), ``"projected_uv"`` (the pixel track of ``run.ball_uv`` cut with the
+    plane of the ball on the grass; the pipeline leaves the flight frames empty, and a ball in the
+    air is not on that plane, so these positions are approximate) or ``""`` (NaN).
+    """
+    n = int(run.n_frames)
+    xy3 = _ball_3d_series(run)
+    proj = ball_projected_series(run)
+    ok3 = np.isfinite(xy3).all(axis=1)
+    okp = np.isfinite(proj).all(axis=1)
+    hand = np.zeros(n, dtype=bool)
+    for f in run.ball_hand:
+        if 0 <= int(f) < n:
+            hand[int(f)] = True
+    use_hand = hand & okp
+    use_3d = ok3 & ~use_hand
+    use_proj = okp & ~use_hand & ~use_3d
+    xy = np.full((n, 2), math.nan)
+    xy[use_3d] = xy3[use_3d]
+    xy[use_proj | use_hand] = proj[use_proj | use_hand]
+    src = np.full(n, "", dtype=object)
+    src[use_3d] = "ball_3d"
+    src[use_proj] = "projected_uv"
+    src[use_hand] = "hand"
+    return xy, src
+
+
+def ball_ground_source(run: KickMeasureRun) -> tuple[np.ndarray, str]:
+    """``(series, source)`` of :func:`ball_ground_series`: the per-frame merge of
+    :func:`ball_field_track`; ``source`` joins the sources used (``"ball_3d"``,
+    ``"ball_3d+projected_uv"``, ``"projected_uv"``, ``"hand+ball_3d"``...) or is ``""``."""
+    xy, src = ball_field_track(run)
+    used = [name for name in ("hand", "ball_3d", "projected_uv") if (src == name).any()]
+    return xy, "+".join(used)
+
+
 def ball_ground_series(run: KickMeasureRun) -> np.ndarray:
-    """Ball position on the pitch ``(n_frames, 2)`` metres from the on-field rows of
-    ``ball_3d.csv``; NaN elsewhere (all NaN when the file is absent)."""
+    """Ball position on the pitch ``(n_frames, 2)`` metres: ``ball_3d.csv`` on-field rows, the
+    gaps (the flight) from the pixel track on the grass plane, frames moved by hand from that
+    plane too (:func:`ball_field_track`); NaN where nothing is known."""
+    return ball_ground_source(run)[0]
+
+
+def _ball_3d_series(run: KickMeasureRun) -> np.ndarray:
     n = int(run.n_frames)
     out = np.full((n, 2), math.nan)
     b = _safe_csv(run.threed / "ball_3d.csv", {"frame", "x_m", "y_m", "on_field"})
@@ -3181,7 +3305,12 @@ def metric_series(
     * ``height_kpt`` - height ``z`` of ``point``, m;
     * ``jump`` - height of the pelvis above its standing level (median of its first 10 valid
       frames), m; the summary max is the jump height;
-    * ``kpt_speed`` - 3D speed of ``point``, m/s.
+    * ``kpt_speed`` - 3D speed of ``point``, m/s;
+    * ``position`` - ``(x, y)`` m on the pitch of a person or of the ball (``person`` =
+      :data:`BALL_ID`): ``values`` is x, ``values_y`` is y;
+    * ``ball_speed`` - speed of the ball on the grass (``person`` ignored, :data:`BALL_ID`), m/s,
+      from :func:`ball_ground_source`; a ball in the air is not on the grass plane, so the value
+      is horizontal and low there (use Quick Measure mode 8 for the flight).
 
     Raises ``ValueError`` with a readable message when data is missing (it is shown in the GUI).
     """
@@ -3191,9 +3320,13 @@ def metric_series(
     n = int(run.n_frames)
     if kind in ("height_kpt", "kpt_speed") and not point:
         raise ValueError(f"{kind} needs a body point ({', '.join(BODY_POINTS)})")
+    if person == BALL_ID and kind in _BALL_REFUSED_KINDS:
+        raise ValueError(f"{kind} does not apply to the ball (it has no body points)")
+    who = "ball" if person == BALL_ID else f"P{person}"
     other_id: int | None = None
     pt: str | None = None
     source = "pose_3d"  # the ground-based kinds below replace it
+    vals_y: np.ndarray | None = None
     if kind == "speed":
         xy, source = person_ground_source(run, person)
         if not source:
@@ -3204,16 +3337,27 @@ def metric_series(
             else smooth_window
         )
         vals = speed_series(xy, run.fps, win)
-        label, unit = f"speed P{person}", "m/s"
+        label, unit = (
+            ("ball speed (ground)", "m/s") if person == BALL_ID else (f"speed P{person}", "m/s")
+        )
     elif kind == "distance_ball":
         xy, source = person_ground_source(run, person)
         if not source:
             raise ValueError(f"person {person} has no position on the pitch (ground track / pose)")
-        ball = ball_ground_series(run)
-        if not np.isfinite(ball).any():
-            raise ValueError("this run has no ball on the pitch (ball_3d.csv on-field rows)")
+        ball, ball_src = ball_ground_source(run)
+        if not ball_src:
+            raise ValueError("this run has no ball on the pitch (ball_3d.csv or a ball track)")
         vals = np.linalg.norm(xy - ball, axis=1)
-        label, unit = f"distance ball P{person}", "m"
+        label, unit = f"distance ball {who}", "m"
+        if ball_src != "ball_3d":
+            source = f"{source}+{ball_src}"
+    elif kind == "ball_speed":
+        person = BALL_ID
+        ball, source = ball_ground_source(run)
+        if not source:
+            raise ValueError("this run has no ball on the pitch (ball_3d.csv or a ball track)")
+        vals = speed_series(ball, run.fps, smooth_window)
+        label, unit = "ball speed (ground)", "m/s"
     elif kind == "distance_person":
         if other is None:
             raise ValueError("distance between people needs a second person")
@@ -3227,7 +3371,14 @@ def metric_series(
                 raise ValueError(f"person {pid} has no position on the pitch (ground track / pose)")
         source = src1 if src1 == src2 else f"{src1}+{src2}"
         vals = np.linalg.norm(xy - xy2, axis=1)
-        label, unit = f"distance P{person}-P{other_id}", "m"
+        other_who = "ball" if other_id == BALL_ID else f"P{other_id}"
+        label, unit = f"distance {who}-{other_who}", "m"
+    elif kind == "position":
+        xy, source = person_ground_source(run, person)
+        if not source:
+            raise ValueError(f"{who} has no position on the pitch (ground track / pose / ball)")
+        vals, vals_y = xy[:, 0], xy[:, 1]
+        label, unit = f"position {who}", "m"
     elif kind == "height_kpt":
         pt = str(point)
         vals = body_point_series(run, person, pt)[:, 2]
@@ -3250,7 +3401,9 @@ def metric_series(
         vals = np.resize(vals, n)
     if not np.isfinite(vals).any():
         raise ValueError(f"{label}: not enough valid frames to measure")
-    return MetricSeries(kind, person, other_id, pt, label, unit, vals, source)
+    if vals_y is not None:
+        vals_y = np.resize(np.asarray(vals_y, dtype=float), n)
+    return MetricSeries(kind, person, other_id, pt, label, unit, vals, source, vals_y)
 
 
 # ----------------------------------------------------------------------------------------------
@@ -3461,18 +3614,21 @@ def _ball_xyz_array(run: KickMeasureRun, ball_xyz) -> np.ndarray:
                 out[int(f)] = np.asarray(p, dtype=float)[:3]
         return out
     b = _safe_csv(run.threed / "ball_3d.csv", {"frame", "x_m", "y_m", "z_m", "on_field"})
-    if b is None:
-        return out
-    on = b["on_field"].astype(str).str.strip().str.lower().isin(("true", "1", "1.0")).to_numpy()
-    for f, x, y, z in zip(
-        b["frame"].to_numpy(int)[on],
-        b["x_m"].to_numpy(float)[on],
-        b["y_m"].to_numpy(float)[on],
-        b["z_m"].to_numpy(float)[on],
-        strict=True,
-    ):
-        if 0 <= f < n:
-            out[f] = (x, y, z)
+    if b is not None:
+        on = b["on_field"].astype(str).str.strip().str.lower().isin(("true", "1", "1.0")).to_numpy()
+        for f, x, y, z in zip(
+            b["frame"].to_numpy(int)[on],
+            b["x_m"].to_numpy(float)[on],
+            b["y_m"].to_numpy(float)[on],
+            b["z_m"].to_numpy(float)[on],
+            strict=True,
+        ):
+            if 0 <= f < n:
+                out[f] = (x, y, z)
+    xy, src = ball_field_track(run)
+    fill = np.isfinite(xy).all(axis=1) & ((src == "projected_uv") | (src == "hand"))
+    out[fill, :2] = xy[fill]  # the flight gaps / frames moved by hand: the grass plane
+    out[fill, 2] = BALL_RADIUS_M
     return out
 
 
@@ -3547,7 +3703,6 @@ def export_scene(
     """
     write_c3d, write_c3d_csv, write_bvh = _export_modules()
     out = Path(out_dir).expanduser()
-    out.mkdir(parents=True, exist_ok=True)
     info = load_people_info(run)
     fps, n = float(run.fps), int(run.n_frames)
     written: dict[str, Path] = {}
@@ -3564,7 +3719,16 @@ def export_scene(
     ball = _ball_xyz_array(run, ball_xyz)
     have_ball = bool(np.isfinite(ball).any())
     if not poses and not have_ball:
-        raise ValueError("no 3D pose among the chosen people and no ball track: nothing to export")
+        hint = ""
+        if not (run.threed / "poses_3d_on_field.csv").is_file():
+            hint = (
+                f" (no poses_3d_on_field.csv in {run.threed}: this run has no 3D stage; "
+                "choose a <stem>_3d_* folder)"
+            )
+        raise ValueError(
+            "no 3D pose among the chosen people and no ball track: nothing to export" + hint
+        )
+    out.mkdir(parents=True, exist_ok=True)  # only now: a failed export leaves no empty folder
 
     if mkvis3d:
         labels: list[str] = []
@@ -3652,7 +3816,12 @@ def export_scene(
                 col = f"{s.label} #{k} ({s.unit})"
                 k += 1
             names_used.add(col)
-            table[col] = np.asarray(s.values, dtype=float)
+            if s.values_y is not None:  # position: two columns
+                col_x, col_y = f"{s.label} x ({s.unit})", f"{s.label} y ({s.unit})"
+                table[col_x] = np.asarray(s.values, dtype=float)
+                table[col_y] = np.asarray(s.values_y, dtype=float)
+            else:
+                table[col] = np.asarray(s.values, dtype=float)
         csv_path = out / "metrics.csv"
         pd.DataFrame(table).to_csv(csv_path, index=False, float_format="%.6f")
         written["metrics_csv"] = csv_path

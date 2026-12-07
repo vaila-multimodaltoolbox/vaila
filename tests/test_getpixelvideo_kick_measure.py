@@ -1,6 +1,6 @@
 """Kick Measure in getpixelvideo: ``--kick-run`` opens a kick_analysis folder to measure on.
 
-Update Date: 23 November 2026
+Update Date: 06 December 2026
 Version: 0.4.19
 
 The kick folder is written into ``tmp_path`` (a 6-frame video, ``<stem>.dlt3d`` of a known
@@ -211,6 +211,7 @@ if os.environ.get("KICK_PICK"):  # Tpl -> K: the (faked) Tk folder dialog answer
 
     tkinter.Tk = FakeTk
     tkinter.filedialog.askdirectory = lambda **kw: os.environ["KICK_PICK"]
+    tkinter.filedialog.askopenfilename = lambda **kw: os.environ["KICK_PICK"]
     sys.platform = "test"  # not linux: the window asks the Tk dialog, not its own browser
 
 class LogFont:
@@ -218,7 +219,7 @@ class LogFont:
     def __init__(self, font):
         self._font = font
     def render(self, text, *args, **kwargs):
-        if any(w in text for w in ("Kick run", "Real:", "Frame ", "MODE ", "Height", "Line plane", "Check the calibration", "Frames by calibration", "DLT3D:", "Field lines", "Speed", "Ball ->", "Export", "now ", "agora ", "Ball track")):
+        if any(w in text for w in ("Kick run", "Real:", "Frame ", "MODE ", "Height", "Line plane", "Check the calibration", "Frames by calibration", "DLT3D:", "Field lines", "Speed", "Ball ->", "Export", "now ", "agora ", "Ball track", "Calibrated", "Calibration:", "Load DLT", "Export failed", "Ball: p0", "Ball selected")):
             if text not in seen:
                 seen.append(text)
                 print("TEXT " + text, flush=True)
@@ -247,6 +248,13 @@ def _draw(self, *a, **k):
     _panel_draw(self, *a, **k)
     PANELS[:] = [self]
 kpm.KickPanel.draw = _draw
+
+BALLC = []  # screen centre of the ball, as the window draws it
+_draw_ball = gpv.draw_kick_ball
+def _ball(screen, centre, *a, **kw):
+    BALLC[:] = [(int(centre[0]), int(centre[1]))]
+    return _draw_ball(screen, centre, *a, **kw)
+gpv.draw_kick_ball = _ball
 
 BOXES = {}  # id -> screen centre of its box, as the window draws it
 _draw_people = gpv.draw_kick_people
@@ -286,6 +294,28 @@ def script():
             x, y = PANELS[0].hit_rects[a[1:]].center
             print(f"PANELCLICK {a[1:]} {x},{y}", flush=True)
             click(x, y)
+        elif a.startswith("Q"):  # like P, on a point of the control that no earlier control covers
+            rects = PANELS[0].hit_rects
+            earlier = []
+            for k, r in rects.items():
+                if k == a[1:]:
+                    break
+                earlier.append(r)
+            t = rects[a[1:]]
+            x, y = next(
+                (x, y) for y in range(t.top, t.bottom) for x in range(t.left, t.right)
+                if not any(r.collidepoint((x, y)) for r in earlier)
+            )
+            print(f"PANELCLICK {a[1:]} {x},{y}", flush=True)
+            click(x, y)
+        elif a == "Zball":  # the ball, as drawn
+            x, y = BALLC[0]
+            click(x, y)
+        elif a == "Zballoff":  # a point of the video 40 px beside / 25 px above the ball
+            x, y = BALLC[0]
+            left = PANELS[0]._rect.left  # the panel covers the right of a small window
+            print(f"BALLCLICK {x},{y} panel_left={left}", flush=True)
+            click(x + 40 if x + 40 < left - 2 else x - 40, y - 25)
         elif a == "Zbox3" or a == "Zbox4":  # the box of a person, as drawn
             x, y = BOXES[int(a[4:])]
             click(x, y)
@@ -456,7 +486,8 @@ def test_window_metric_shows_value_on_video_and_panel(kick_folder: dict) -> None
     assert done.returncode == 0, done.stderr[-2000:]
     state = _state(done)
     assert state["metrics"] == ["speed:3"]
-    assert any(t.startswith("now ") and "m/s" in t and "max" in t for t in _texts(done)), _texts(
+    # Default display unit is km/h (stored series remain m/s).
+    assert any(t.startswith("now ") and "km/h" in t and "max" in t for t in _texts(done)), _texts(
         done
     )
 
@@ -541,3 +572,104 @@ def test_window_wheel_over_the_panel_does_not_zoom_but_over_the_video_it_does(
     assert len(states) == 3
     assert states[0]["boxes"]["3"] == states[1]["boxes"]["3"]  # wheel over the panel: no zoom
     assert states[2]["boxes"]["3"] != states[1]["boxes"]["3"]  # wheel over the video: zoom
+
+
+def test_window_ball_track_to_plane_asks_for_the_line_then_fills_the_plane(
+    kick_folder: dict,
+) -> None:
+    video, run = kick_folder["video"], kick_folder["run"]
+
+    # no line yet: the button turns mode 8 on and says what to click
+    done = _drive(video, run, "Ptab:3 Qball_track_plane L120,150 esc")
+    assert done.returncode == 0, done.stderr[-2000:]
+    assert any(t.startswith("MODE line-plane: 1/2") for t in _texts(done)), _texts(done)
+
+    # the line on the grass (2 clicks), then the button puts the whole ball track in its plane
+    done = _drive(video, run, "Ptab:3 Pmeasure:8 L120,150 L200,150 Qball_track_plane esc")
+    assert done.returncode == 0, done.stderr[-2000:]
+    # the HUD of mode 8 now reads s, z, v, a of the current frame (the ball track is in the plane)
+    hud = [t for t in _texts(done) if t.startswith("Frame ") and " s " in t and " v " in t]
+    assert hud, _texts(done)
+    series = next(_quickmeasure_dir(video).glob("*_lineplane_series.csv"), None)
+    assert series is not None, "the line plane series is saved with the measure session"
+    table = pd.read_csv(series)
+    assert len(table) >= 2 and {"s", "z", "speed", "accel"} <= set(table.columns)
+
+
+def test_window_loads_a_fixed_dlt3d_then_goes_back_to_the_run_camera(
+    kick_folder: dict, tmp_path: Path
+) -> None:
+    video, run, P = kick_folder["video"], kick_folder["run"], kick_folder["P"]
+    dlt = tmp_path / "fixed_camera.dlt3d"
+    row = [0, *P[0], *P[1], *P[2, :3]]  # one row: a fixed camera
+    pd.DataFrame([row], columns=pd.Index(["frame"] + [f"L{i}" for i in range(1, 12)])).to_csv(
+        dlt, index=False
+    )
+
+    done = _drive(video, run, "Pload_calib Zdump Prestore_calib Zdump esc", pick=dlt)
+
+    assert done.returncode == 0, done.stderr[-2000:]
+    texts = _texts(done)
+    assert any("fixed_camera.dlt3d" in t and t.startswith("Calibrated") for t in texts), texts
+    assert any(t.startswith("Calibration: back to the camera of the kick run") for t in texts)
+    states = [
+        json.loads(line[6:]) for line in done.stdout.splitlines() if line.startswith("STATE ")
+    ]
+    assert "restore_calib" in states[0]["keys"] and "restore_calib" not in states[1]["keys"]
+
+
+def test_window_export_without_a_3d_folder_says_why_and_leaves_no_empty_folder(
+    kick_folder: dict, tmp_path: Path
+) -> None:
+    video, run = kick_folder["video"], kick_folder["run"]
+    nothing = tmp_path / "nothing_here"  # the folder the (faked) dialog answers: no 3D data in it
+    nothing.mkdir()
+    # a run whose pipeline stopped before the 3D stage: no <stem>_3d_* folder anywhere
+    import shutil
+
+    shutil.rmtree(next(run.glob(f"{STEM}_3d_*")))
+
+    done = _drive(video, run, "Ptab:4 Pexport:all Zdump esc", pick=nothing)
+
+    assert done.returncode == 0, done.stderr[-2000:]
+    assert not list(run.glob("processed_kickmeasure_*")), "a failed export leaves no empty folder"
+    state = json.loads(next(ln[6:] for ln in done.stdout.splitlines() if ln.startswith("STATE ")))
+    assert "no 3D stage" in state["message"]
+
+
+def test_window_ball_is_an_actor_clicked_in_the_video_and_placed_by_a_click(
+    kick_folder: dict,
+) -> None:
+    video, run = kick_folder["video"], kick_folder["run"]
+
+    # step 2: ball layer on, a click on the ball selects it (BALL actor); step 3: its position
+    # as a metric; then a click elsewhere in the video places the ball there (marker p0)
+    done = _drive(
+        video,
+        run,
+        "Ptab:2 Player:ball Zball Zdump Ptab:3 Pkind:position Padd_metric wait2 Zballoff wait2 Zdump esc",
+    )
+
+    assert done.returncode == 0, done.stderr[-2000:]
+    states = [json.loads(ln[6:]) for ln in done.stdout.splitlines() if ln.startswith("STATE ")]
+    assert states[0]["selected"] == [-1] and states[0]["layers"]["ball"] is True
+    assert states[1]["metrics"] == ["position:-1"]
+    positions = [t for t in _texts(done) if t.startswith("now (")]
+    assert len(set(positions)) >= 2, _texts(done)  # the click moved the ball: a new (x, y)
+    markers = pd.read_csv(video.with_name(f"{STEM}_markers.csv"))
+    assert markers.loc[markers["frame"] == 0, "p0_x"].iloc[0] != pytest.approx(
+        kick_folder["ball_uv"][0, 0], abs=1.0
+    )
+
+
+def test_the_ball_is_picked_first_and_has_a_caption(kick_folder: dict) -> None:
+    run = km.load_kick_measure_run(kick_folder["run"])
+    u, v = run.ball_uv[0]
+    foot = kick_folder["foot_uv"]
+    # on the ball: the ball (even when a box is under the point); away from it: the people rules
+    assert gpv.kick_person_hit(run, 0, u + 5, v, ball_uv=(u, v)) == km.BALL_ID
+    assert gpv.kick_person_hit(run, 0, u + 40, v, ball_uv=(u, v)) != km.BALL_ID
+    assert gpv.kick_person_hit(run, 0, foot[0] - 10, foot[1] - 20, ball_uv=None) in (3, None)
+    assert gpv.kick_ball_caption((12.34, -5.6), "ball_3d") == "BALL · (12.3, -5.6) m"
+    assert gpv.kick_ball_caption((12.34, -5.6), "projected_uv", "pt") == "BOLA · ~(12.3, -5.6) m"
+    assert gpv.kick_ball_caption(None) == "BALL"

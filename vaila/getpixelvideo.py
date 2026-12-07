@@ -6,7 +6,7 @@ Pixel Coordinate Tool - getpixelvideo.py
 Authors: Prof. Dr. Paulo R. P. Santiago and Rafael L. M. Monteiro
 https://github.com/vaila-multimodaltoolbox/vaila
 Date: 22 July 2025
-Update: 04 December 2026
+Update: 07 December 2026
 Version: 0.4.19
 Python Version: 3.12.16
 
@@ -125,6 +125,20 @@ Kick Measure (``--kick-run DIR`` or ``Tpl: -> K``):
   editable marker p0 (AI Track still works) and the SAM people are drawn with box, ID, foot
   point and ``ID n . (x, y) m``. Hover shows ``Real: (x, y) m`` (``[approx. camera]`` when the
   frame had no calibration); in mode ``8`` the HUD shows s, z, v and a of the current frame.
+  The ball is an actor: the **BALL** row above the people list (or a click on the ball) selects
+  it, and Speed, **Position on the pitch** (x, y m) and distance to a person work for it on every
+  frame (flight frames missing in ``ball_3d.csv`` come from the pixel track, marked ``~``); with
+  the ball as the active actor a click on the video places it (marker p0) and the metrics and the
+  export follow.   The panel also has the metric **Ball speed** (no person needed, written next to
+  the ball),
+  **Ball track -> plane** (the whole ball track goes into the plane of the line of mode ``8``:
+  s, z, speed and acceleration with no click per frame) and, in step 1, **Load DLT2D / DLT3D**
+  (a fixed-camera one-row ``.dlt3d`` / ``.dlt2d`` or a per-frame file, for the free measures;
+  **Back to the run camera** undoes it). An export of a run with no ``<stem>_3d_*`` folder uses
+  the newest one next to the video or asks for it. Speed display has 3 states: **m/s and
+  km/h together** (default, ``11.2 m/s (40.3 km/h)``), **m/s**, **km/h**. The toolbar **Spd** button (top
+  row, next to FPS, always there) cycles them and Kick panel step 3 shares the same state; start in
+  one with ``--speed-unit {both,m/s,km/h}``. The choice survives F8; stored CSVs stay in m/s.
 
 Per-frame calibration (``--calib-frames FILE``):
   ``<stem>_frames.dlt3d`` (the camera of every video frame) / ``<stem>_frames.dlt2d`` written next
@@ -230,6 +244,7 @@ Visit the project repository: https://github.com/vaila-multimodaltoolbox/vaila
 import bisect
 import contextlib
 import copy
+import dataclasses
 import glob
 import io
 import json
@@ -508,7 +523,7 @@ def draw_help_chip(surface, font, text: str, x: int, y: int, *, mouse: bool = Fa
     return chip.right
 
 
-GETPIXELVIDEO_UPDATE_DATE = "04 December 2026"
+GETPIXELVIDEO_UPDATE_DATE = "07 December 2026"
 GETPIXELVIDEO_BUILD_LINE = f"Update: {GETPIXELVIDEO_UPDATE_DATE} Version: {GETPIXELVIDEO_VERSION}"
 GETPIXELVIDEO_WINDOW_TITLE = f"{VAILA_MARK} getpixelvideo — {GETPIXELVIDEO_BUILD_LINE}"
 _current_window_title = GETPIXELVIDEO_WINDOW_TITLE  # last title set; dialogs restore this one
@@ -3038,6 +3053,30 @@ def kick_person_caption(run, frame: int, person) -> str:
     return f"ID {person.id} · ({xy[0]:.1f}, {xy[1]:.1f}) m"
 
 
+def kick_ball_caption(xy, src: str = "", lang: str = "en") -> str:
+    """Legend of the ball: ``BALL · (x, y) m``; a ``~`` before the numbers marks a position that
+    is only the pixel track cut with the grass plane (``projected_uv``: approximate in flight)."""
+    name = "BOLA" if lang == "pt" else "BALL"
+    if xy is None or not (math.isfinite(xy[0]) and math.isfinite(xy[1])):
+        return name
+    mark = "~" if src == "projected_uv" else ""
+    return f"{name} · {mark}({xy[0]:.1f}, {xy[1]:.1f}) m"
+
+
+def draw_kick_ball(
+    screen, centre, zoom_level, font, *, selected: bool, caption: str = "", active: bool = False
+) -> None:
+    """The ball on the video: a white ring; selected = thicker orange halo + ``caption``."""
+    cx, cy = int(centre[0]), int(centre[1])
+    if selected:
+        pygame.draw.circle(screen, (255, 160, 0), (cx, cy), 17 if active else 15, 3)
+    pygame.draw.circle(screen, (0, 0, 0), (cx, cy), 12, 4)
+    pygame.draw.circle(screen, (255, 255, 255), (cx, cy), 11, 2)
+    if selected and caption:
+        label = font.render(caption, True, (255, 255, 255), (150, 90, 0))
+        screen.blit(label, (cx + 20, max(0, cy - label.get_height() // 2)))
+
+
 def draw_kick_people(
     screen,
     run,
@@ -3138,11 +3177,24 @@ def draw_kick_pose(
 
 
 def kick_person_hit(
-    run, frame: int, vx: float, vy: float, *, visible=None, boxes=True, poses_at=None
+    run,
+    frame: int,
+    vx: float,
+    vy: float,
+    *,
+    visible=None,
+    boxes=True,
+    poses_at=None,
+    ball_uv=None,
+    ball_radius: float = 18.0,
 ) -> int | None:
     """Id of the person under the video point ``(vx, vy)``: inside its SAM box (``boxes``) or
     near its 2D pose (``poses_at`` = ``{id: (n, 2) array}`` of the frame). The smallest box wins
-    when several overlap; None when nobody is there."""
+    when several overlap; None when nobody is there. ``ball_uv`` (the ball pixel ``(u, v)`` of the
+    frame, None = ball not pickable) is tried first: within ``ball_radius`` video px of it the
+    answer is ``kick_measure.BALL_ID`` (the ball is small: it beats the boxes around it)."""
+    if ball_uv is not None and math.hypot(vx - ball_uv[0], vy - ball_uv[1]) <= ball_radius:
+        return kick_measure.BALL_ID
     best: int | None = None
     best_area = math.inf
 
@@ -3173,24 +3225,79 @@ def kick_person_hit(
     return best
 
 
+# What the footer says for each state of the speed-unit button / Kick panel switch.
+_SPEED_UNIT_WORDS = {"both": "m/s and km/h", "m/s": "m/s", "km/h": "km/h"}
+
+
+def fit_text(font, text: str, max_width: int) -> str:
+    """``text`` cut to the longest start that, with a closing ``…``, is at most ``max_width`` px.
+
+    Text that already fits comes back unchanged. Used for the lines that may carry two speed units
+    (``11.2 m/s (40.3 km/h)``) so they never run past the window.
+    """
+    max_width = max(1, int(max_width))
+    if font.size(text)[0] <= max_width:
+        return text
+    lo, hi = 0, len(text)
+    while lo < hi:  # longest piece that fits together with the ellipsis
+        mid = (lo + hi + 1) // 2
+        if font.size(text[:mid].rstrip() + "…")[0] <= max_width:
+            lo = mid
+        else:
+            hi = mid - 1
+    return text[:lo].rstrip() + "…" if lo else ""
+
+
+def render_text_fit(font, text: str, max_width: int, color, background=None):
+    """Render ``text`` with ``font`` (optional ``background``) no wider than ``max_width`` px."""
+    shown = fit_text(font, text, max_width)
+    if not shown:  # not even the ellipsis fits: a 1 px sliver keeps callers' blit maths valid
+        shown = " "
+    surf = (
+        font.render(shown, True, color, background)
+        if background
+        else font.render(shown, True, color)
+    )
+    if surf.get_width() > max(1, int(max_width)):  # a single glyph wider than the room
+        surf = surf.subsurface((0, 0, max(1, int(max_width)), surf.get_height())).copy()
+    return surf
+
+
 def draw_kick_metric_texts(
     screen, run, frame: int, items, zoom_level, crop_x, crop_y, font, pad_x=0, pad_y=0, *, labels
 ) -> int:
-    """Write ``(person_id, text)`` above each person's box (several metrics stack upwards)."""
+    """Write ``(person_id, text)`` above each person's box (several metrics stack upwards).
+
+    A ball metric (``kick_measure.BALL_ID``) is written to the right of the ball instead.
+    """
     stack: dict[int, int] = {}
     boxes = {p.id: p.bbox for p in run.people_at(frame)}
     drawn = 0
+    room = screen.get_width()  # with both speed units a label is long: keep it in the window
     for pid, text in items:
+        if pid == kick_measure.BALL_ID:
+            ball = run.ball_uv.get(int(frame))
+            if ball is None:
+                continue
+            surf = render_text_fit(font, text, room, (255, 255, 255), (150, 90, 0))
+            level = stack.get(pid, 0)
+            stack[pid] = level + 1
+            bx = int(ball[0] * zoom_level - crop_x + pad_x) + 16
+            bx = max(0, min(bx, room - surf.get_width()))
+            by = int(ball[1] * zoom_level - crop_y + pad_y) - 8 + level * (surf.get_height() + 2)
+            screen.blit(surf, (bx, max(0, by)))
+            drawn += 1
+            continue
         if pid not in boxes:
             continue
         bx, by, _bw, _bh = boxes[pid]
         x0 = int(bx * zoom_level - crop_x + pad_x)
         y0 = int(by * zoom_level - crop_y + pad_y)
-        surf = font.render(text, True, (255, 255, 255), (0, 90, 90))
+        surf = render_text_fit(font, text, room, (255, 255, 255), (0, 90, 90))
         level = stack.get(pid, 0)
         stack[pid] = level + 1
         lift = (surf.get_height() + 2) * (level + 1 + (1 if labels else 0))
-        screen.blit(surf, (x0, max(0, y0 - lift)))
+        screen.blit(surf, (max(0, min(x0, room - surf.get_width())), max(0, y0 - lift)))
         drawn += 1
     return drawn
 
@@ -3210,6 +3317,7 @@ def play_video_with_controls(
     initial_one_line: dict | None = None,
     initial_kick_run: str | None = None,
     initial_calib_frames: str | None = None,
+    initial_speed_unit: str | None = None,
 ):
     if frame_source is not None:
         cap = frame_source
@@ -3536,7 +3644,18 @@ def play_video_with_controls(
     kick_people_info: dict[int, kick_measure.PersonInfo] = {}
     kick_field_cache: dict[str, Any] = {"frame": None, "segments": []}
     kick_metric_cache: dict[str, tuple[kick_measure.MetricSeries, dict]] = {}
+    # The run with the ball as the user left it (p0 markers over the run ball track) and its
+    # field position per frame; keyed by a signature of the moved p0 markers.
+    kick_eff_cache: dict[str, Any] = {"sig": None, "run": None, "metrics_sig": None, "ball": None}
     kick_panel_fonts: dict[str, Any] = {}
+    # Display-only speed unit for Kick metrics, mode-8 HUD and Quick Measure badges (SI stored):
+    # "both" (m/s and km/h together, the default), "m/s" or "km/h". One state for the toolbar
+    # Spd button and the Kick panel; --speed-unit and the F8 video switch carry it.
+    speed_display_unit: str = (
+        initial_speed_unit
+        if initial_speed_unit is not None and initial_speed_unit in quickmeasure.SPEED_UNIT_CYCLE
+        else "both"
+    )
     # While True, left-clicks feed the active CalibrationDraft / Ref3d draft.
     quick_measure_calibrating = False
     # Pending scope for the in-progress calib draft: None = default (all frames).
@@ -7687,6 +7806,15 @@ def play_video_with_controls(
             open_media_label = "Open"
             open_media_button_width = 40 if is_compact else 50
         kick_button_width = 58 if is_compact else 66  # Kick SAM: open a kick_analysis folder
+        _top_btn_font = pygame.font.SysFont("verdana", 10 if is_compact else 11)
+        # Spd (speed unit): as wide as the longest of its 3 labels, so a click never moves the row.
+        speed_unit_button_width = (
+            max(
+                _top_btn_font.size(quickmeasure.speed_unit_button_label(u, compact=is_compact))[0]
+                for u in quickmeasure.SPEED_UNIT_CYCLE
+            )
+            + 14
+        )
 
         # Top row: VISUAL/INSERT + Template + annotation modes + Help
         total_top_width = (
@@ -7704,12 +7832,13 @@ def play_video_with_controls(
             + measure_overlay_toggle_size
             + measure_clear_button_width
             + fps_button_width
+            + speed_unit_button_width
             + guide_button_width
             + 4
             + guide_toggle_size
             + help_button_width
             + help_web_button_width
-            + (button_gap * 14)
+            + (button_gap * 15)
         )
 
         # Bottom row: Tracking, Model Weights, File I/O (Load/Save/Restore/Dataset)
@@ -7753,7 +7882,6 @@ def play_video_with_controls(
 
         # Helper to advance x position
         current_x = row_start_top
-        _top_btn_font = pygame.font.SysFont("verdana", 10 if is_compact else 11)
 
         # 1. Editor mode: VISUAL (safe) ↔ INSERT (edit) — Ctrl+I; left of Tpl.
         editor_mode_button_rect = pygame.Rect(
@@ -7961,6 +8089,24 @@ def play_video_with_controls(
         fps_label = f"{fps:.3g}Hz" if is_compact else f"FPS {fps:.4g} Hz"
         fps_text = _top_btn_font.render(fps_label, True, (255, 255, 255))
         control_surface.blit(fps_text, fps_text.get_rect(center=fps_button_rect.center))
+
+        # 7d. Speed unit button (Spd): m/s and km/h together -> m/s -> km/h; the Kick panel shares it.
+        speed_unit_button_rect = pygame.Rect(
+            current_x,
+            cluster_y_top,
+            speed_unit_button_width,
+            button_height,
+        )
+        current_x += speed_unit_button_width + button_gap
+        pygame.draw.rect(control_surface, (78, 84, 100), speed_unit_button_rect)
+        speed_unit_text = _top_btn_font.render(
+            quickmeasure.speed_unit_button_label(speed_display_unit, compact=is_compact),
+            True,
+            (235, 235, 240),
+        )
+        control_surface.blit(
+            speed_unit_text, speed_unit_text.get_rect(center=speed_unit_button_rect.center)
+        )
 
         # 8. Guide button + on/off toggle (tiny square).
         guide_button_rect = pygame.Rect(
@@ -8306,6 +8452,7 @@ def play_video_with_controls(
                     ("measure_overlay", measure_overlay_toggle_rect),
                     ("measure_clear", measure_clear_button_rect),
                     ("fps", fps_button_rect),
+                    ("speed_unit", speed_unit_button_rect),
                     ("guide", guide_button_rect),
                     ("guide_toggle", guide_toggle_rect),
                     ("help", help_button_rect),
@@ -8375,6 +8522,7 @@ def play_video_with_controls(
             open_media_button_rect,  # Open another video / Add video (F8)
             ref3d_button_rect,  # REF3D builder (Shift+R)
             kick_button_rect,  # Kick SAM: open a kick_analysis folder
+            speed_unit_button_rect,  # Spd: speed unit (m/s + km/h, m/s, km/h)
             marker_timeline_rect,
             slider_margin_left,
             slider_y,
@@ -13909,6 +14057,24 @@ def play_video_with_controls(
         extra = f" | camera {source}" if source else ""
         return f"{label}: {name}{extra}", False
 
+    def _install_run_camera(run) -> None:
+        """The camera of every frame of the kick run becomes the default calibration (``camera3d``)
+        of the Quick Measure session, replacing any other calibration (a loaded DLT, clicks)."""
+        session = _ensure_quickmeasure_session()
+        session.calibration = None
+        session.calibrations_by_frame.clear()
+        calib = quickmeasure.QuickMeasureCalibration.from_camera_track(
+            run.cameras, source=str(run.run_dir)
+        )
+        session.set_calibration(calib)  # the video default: no frame=, source_frame stays None
+        session.calibration_skipped = False
+        frames_calib.update(
+            path=None,
+            kind="camera3d",
+            origin="kick run",
+            sources={int(f): fc.source for f, fc in run.cameras.frames.items()},
+        )
+
     def _load_kick_run(folder) -> str:
         """Kick Measure: open a kick_analysis folder on this video, ready to measure in metres.
 
@@ -13925,12 +14091,7 @@ def play_video_with_controls(
             run = kick_measure.load_kick_measure_run(folder, camera=camera)
         except (OSError, ValueError, KeyError) as exc:
             return f"Kick run not loaded: {exc}"
-        session = _ensure_quickmeasure_session()
-        calib = quickmeasure.QuickMeasureCalibration.from_camera_track(
-            run.cameras, source=str(run.run_dir)
-        )
-        session.set_calibration(calib)  # the video default: no frame=, source_frame stays None
-        session.calibration_skipped = False
+        _install_run_camera(run)
         kick_run_data = run
         # Where the cameras come from: the per-frame file of the SAM 3 folder when there is one.
         cam_origin = "built from the FreeKiki DLT3D + raw keypoints"
@@ -13942,12 +14103,6 @@ def play_video_with_controls(
                 found = None
             if found:
                 cam_origin = f"per-frame file {Path(found).name}"
-        frames_calib.update(
-            path=None,
-            kind="camera3d",
-            origin="kick run",
-            sources={int(f): fc.source for f, fc in run.cameras.frames.items()},
-        )
         poses = kick_measure.load_pose_2d(run)
         by_frame: dict[int, dict[int, Any]] = {}
         for (fi, pid), arr in poses.items():
@@ -13974,8 +14129,11 @@ def play_video_with_controls(
             lang=HELP_STATE["lang"],
             has_pose=bool(poses),
             has_ball=bool(run.ball_uv),
+            ball_frames=len(run.ball_uv),
         )
+        kick_panel_obj.speed_unit = speed_display_unit  # the panel starts in the toolbar's state
         kick_metric_cache.clear()
+        kick_eff_cache.update(sig=None, run=None, metrics_sig=None, ball=None)
         kick_field_cache.update(frame=None, segments=[])
         n_approx = counts.get(kick_measure.SOURCE_APPROX, 0)
         print(
@@ -14042,12 +14200,62 @@ def play_video_with_controls(
         switch_to_video, switch_kick_run, running = str(video), str(pick), False
         return f"Opening {video.name} to measure the kick..."
 
+    def _kick_run_now() -> kick_measure.KickMeasureRun | None:
+        """The kick run with the ball as the user left it: a p0 marker that differs from the run
+        ball track (a click on the video, AI Track, the ball -> p0 copy edited) replaces that frame
+        of ``ball_uv`` and the frame goes into ``ball_hand`` (it wins over ``ball_3d.csv``). The
+        result is cached by the moved markers, so it is cheap to ask for every frame."""
+        run = kick_run_data
+        if run is None or not isinstance(coordinates, dict):
+            return run
+        moved: dict[int, tuple[float, float]] = {}
+        for fi, row in coordinates.items():
+            if not row or row[0] is None or row[0][0] is None or row[0][1] is None:
+                continue
+            fi = int(fi)
+            if not 0 <= fi < run.n_frames:
+                continue
+            u, v = float(row[0][0]), float(row[0][1])
+            base = run.ball_uv.get(fi)
+            if base is None or abs(base[0] - u) > 0.5 or abs(base[1] - v) > 0.5:
+                moved[fi] = (u, v)
+        sig = (id(run), tuple(sorted(moved.items())))
+        if kick_eff_cache["sig"] == sig and kick_eff_cache["run"] is not None:
+            return kick_eff_cache["run"]
+        eff = (
+            dataclasses.replace(
+                run, ball_uv={**run.ball_uv, **moved}, ball_hand=tuple(sorted(moved))
+            )
+            if moved
+            else run
+        )
+        kick_eff_cache.update(sig=sig, run=eff, ball=None)
+        return eff
+
+    def _kick_ball_field(frame: int) -> tuple[tuple[float, float] | None, str]:
+        """``((x, y) m or None, source)`` of the ball on the pitch in ``frame`` (one source per
+        frame: ``ball_3d`` / ``projected_uv`` / ``hand``)."""
+        run = _kick_run_now()
+        if run is None:
+            return None, ""
+        if kick_eff_cache["ball"] is None:
+            kick_eff_cache["ball"] = kick_measure.ball_field_track(run)
+        xy, src = kick_eff_cache["ball"]
+        f = int(frame)
+        if not 0 <= f < len(xy) or not np.isfinite(xy[f]).all():
+            return None, ""
+        return (float(xy[f, 0]), float(xy[f, 1])), str(src[f])
+
     def _kick_update_metrics() -> None:
         """(Re)compute the series of the metrics the panel lists (cached by request key); a
-        request that cannot be computed is dropped and the reason goes to ``panel.message``."""
-        run, panel = kick_run_data, kick_panel_obj
+        request that cannot be computed is dropped and the reason goes to ``panel.message``.
+        A change of the ball markers (p0) recomputes them all."""
+        run, panel = _kick_run_now(), kick_panel_obj
         if run is None or panel is None:
             return
+        if kick_eff_cache["metrics_sig"] != kick_eff_cache["sig"]:
+            kick_metric_cache.clear()
+            kick_eff_cache["metrics_sig"] = kick_eff_cache["sig"]
         keys = {req.key() for req in panel.metrics}
         for key in [k for k in kick_metric_cache if k not in keys]:
             del kick_metric_cache[key]
@@ -14066,10 +14274,15 @@ def play_video_with_controls(
             kick_metric_cache[key] = (series, series.summary())
 
     def _kick_metric_texts(frame: int) -> tuple[dict[str, str], list[tuple[int, str]]]:
-        """``({key: "now 3.12 m/s · max 3.51"}, [(person, "label: 3.12 m/s")])`` of ``frame``."""
+        """``({key: "now 11.23 km/h · max 12.64"}, [(person, "label: 11.23 km/h")])`` of ``frame``."""
         panel = kick_panel_obj
         if panel is None:
             return {}, []
+        unit = (
+            panel.speed_unit
+            if panel.speed_unit in quickmeasure.SPEED_UNIT_CYCLE
+            else speed_display_unit
+        )
         now_word, max_word = ("agora", "máx") if panel.lang == "pt" else ("now", "max")
         panel_text: dict[str, str] = {}
         on_video: list[tuple[int, str]] = []
@@ -14079,20 +14292,72 @@ def play_video_with_controls(
                 continue
             series, summary = entry
             value = series.at(frame)
-            now = f"{value:.2f} {series.unit}" if math.isfinite(value) else "—"
-            top = summary.get("max", math.nan)
-            peak = f"{top:.2f}" if isinstance(top, float) and math.isfinite(top) else "—"
-            panel_text[req.key()] = f"{now_word} {now} · {max_word} {peak}"
+            if series.values_y is not None:  # position: "(x, y) m", no maximum
+                y = float(series.values_y[frame]) if 0 <= frame < len(series.values_y) else math.nan
+                now = (
+                    f"({value:.1f}, {y:.1f}) m"
+                    if math.isfinite(value) and math.isfinite(y)
+                    else "—"
+                )
+                panel_text[req.key()] = f"{now_word} {now}"
+            elif series.unit == "m/s":
+                digits = 1 if unit == "both" else 2  # two units on one line: 1 decimal each
+                now = (
+                    quickmeasure.format_speed(float(value), unit=unit, digits=digits)
+                    if math.isfinite(value)
+                    else "—"
+                )
+                top = summary.get("max", math.nan)
+                if isinstance(top, float) and math.isfinite(top):
+                    if unit == "both":  # the "now" part names the units: keep the line short
+                        peak = f"{top:.1f} ({top * quickmeasure.MPS_TO_KMH:.1f})"
+                    else:
+                        peak = quickmeasure.format_speed(float(top), unit=unit, digits=2)
+                else:
+                    peak = "—"
+                panel_text[req.key()] = f"{now_word} {now} · {max_word} {peak}"
+            else:
+                now = f"{value:.2f} {series.unit}" if math.isfinite(value) else "—"
+                top = summary.get("max", math.nan)
+                peak = f"{top:.2f}" if isinstance(top, float) and math.isfinite(top) else "—"
+                panel_text[req.key()] = f"{now_word} {now} · {max_word} {peak}"
             on_video.append((req.person, f"{panel.metric_label(req)}: {now}"))
         return panel_text, on_video
+
+    def _kick_pick_threed(run) -> Path | None:
+        """Ask for the ``<stem>_3d_*`` folder with the 3D poses of this run (None = cancelled or
+        a folder with no ``poses_3d_on_field.csv`` / ``ball_3d.csv``)."""
+        start = str(run.video.parent)
+        title = "Kick Measure: pick the *_3d_* folder with poses_3d_on_field.csv"
+        pick = None
+        if sys.platform == "linux":
+            pick = show_file_browser(start, title=title, extensions=[".csv"], select_dir=True)
+        else:
+            try:
+                from tkinter import Tk, filedialog
+
+                root = Tk()
+                root.withdraw()
+                root.attributes("-topmost", True)
+                pick = filedialog.askdirectory(title=title, initialdir=start)
+                root.destroy()
+            except Exception:
+                pick = None
+        if not pick:
+            return None
+        folder = Path(pick)
+        if (folder / "poses_3d_on_field.csv").is_file() or (folder / "ball_3d.csv").is_file():
+            return folder
+        return None
 
     def _kick_export(what: str) -> str:
         """Write the scene (mkvis3d C3D, Blender BVH + script, metrics) of the ticked people
         into ``<run>/processed_kickmeasure_<stamp>/`` and print the CLI line that repeats it."""
-        run, panel = kick_run_data, kick_panel_obj
+        nonlocal kick_run_data
+        run, panel = _kick_run_now(), kick_panel_obj
         if run is None or panel is None:
             return ""
-        people = sorted(panel.selected)
+        people = sorted(pid for pid in panel.selected if pid != kick_measure.BALL_ID)
         if not people:  # nobody ticked: everybody with a 3D pose (the CLI default as well)
             people = [pid for pid, info in kick_people_info.items() if info.has_pose_3d]
         do_mkvis3d = what in ("mkvis3d", "all")
@@ -14103,9 +14368,33 @@ def play_video_with_controls(
             return ""
         out_dir = run.run_dir / f"processed_kickmeasure_{datetime.now():%Y%m%d_%H%M%S}"
         try:
-            written = kick_measure.export_scene(
-                run, out_dir, people, metrics=metrics, mkvis3d=do_mkvis3d, blender=do_blender
-            )
+            try:
+                written = kick_measure.export_scene(
+                    run, out_dir, people, metrics=metrics, mkvis3d=do_mkvis3d, blender=do_blender
+                )
+            except ValueError as exc:
+                if "no 3D stage" not in str(exc):
+                    raise
+                # The run has no 3D folder of its own (the pipeline stopped before that stage):
+                # let the user pick the <stem>_3d_* folder that holds poses_3d_on_field.csv.
+                picked = _kick_pick_threed(run)
+                if picked is None:
+                    raise
+                base_run = kick_run_data
+                assert base_run is not None
+                kick_run_data = dataclasses.replace(base_run, threed=picked)
+                run = _kick_run_now()
+                assert run is not None
+                kick_people_info.clear()
+                kick_people_info.update(kick_measure.load_people_info(run))
+                kick_metric_cache.clear()
+                _kick_update_metrics()
+                people = people or [
+                    pid for pid, info in kick_people_info.items() if info.has_pose_3d
+                ]
+                written = kick_measure.export_scene(
+                    run, out_dir, people, metrics=metrics, mkvis3d=do_mkvis3d, blender=do_blender
+                )
         except (ValueError, OSError, KeyError) as exc:
             panel.message = f"Export failed: {exc}"
             return ""
@@ -14116,7 +14405,7 @@ def play_video_with_controls(
         if run.camera_name != "reference":
             cmd += ["--camera", run.camera_name]
         cmd += ["--export-scene", str(out_dir)]
-        if panel.selected:
+        if people and any(pid != kick_measure.BALL_ID for pid in panel.selected):
             cmd += ["--people", ",".join(str(pid) for pid in people)]
         for req in metrics:
             spec = f"{req.kind}:{req.person}"
@@ -14179,8 +14468,107 @@ def play_video_with_controls(
             return ""
         return "Blender opened with kick_scene_blender.py"
 
+    def _kick_ball_track_to_plane() -> str:
+        """Step 3 button: the ball track (marker p0 where it was edited) goes into the line plane
+        of mode 8, so s, z, speed and acceleration come without one click per frame."""
+        run = kick_run_data
+        if run is None or not run.ball_uv:
+            return "Ball track: this run has no ball track"
+        if not measure_mode:
+            _toggle_measure_mode()
+        session = _ensure_quickmeasure_session()
+        session.fps = fps
+        track = {int(f): (float(u), float(v)) for f, (u, v) in run.ball_uv.items()}
+        if isinstance(coordinates, dict):  # p0 (ball -> p0, then edited / AI Track) wins
+            for fi, row in coordinates.items():
+                if row and row[0] is not None and row[0][0] is not None and row[0][1] is not None:
+                    track[int(fi)] = (float(row[0][0]), float(row[0][1]))
+        try:
+            counts = session.add_track_to_plane(track)
+        except quickmeasure.QuickMeasureError as exc:
+            if "line on the grass" in str(exc):
+                try:
+                    session.set_live_mode("8")
+                except quickmeasure.QuickMeasureError as exc2:
+                    return f"Ball track: {exc2}"
+                return (
+                    "Ball track: mark the kick line first - 2 clicks on the grass (kick point, "
+                    "arrival point) in one frame, then press this button again"
+                )
+            return f"Ball track: {exc}"
+        extra = []
+        if counts["approximate"]:
+            extra.append(f"{counts['approximate']} on an approx. camera left out")
+        if counts["no_plane"] or counts["no_camera"]:
+            extra.append(f"{counts['no_plane'] + counts['no_camera']} off the plane/camera")
+        text = f"Ball track in the line plane: {counts['added']} frames"
+        try:
+            series = session.lineplane_series()
+            top = float(series["speed"].max())
+            if math.isfinite(top):
+                text += f", max {quickmeasure.format_speed(top, unit=speed_display_unit, digits=1)}"
+        except quickmeasure.QuickMeasureError:
+            pass
+        text += f" ({'; '.join(extra)})" if extra else ""
+        return text + ". Mode 8 HUD shows s, z, v, a; save with the measure menu"
+
+    def _kick_load_calib() -> str:
+        """Step 1 button: a ``.dlt2d`` / ``.dlt3d`` (fixed camera or one row per frame) replaces
+        the run camera for the free measures (keys 1-6, and 7/8 with a DLT3D)."""
+        panel = kick_panel_obj
+        if panel is None:
+            return ""
+        start = os.path.dirname(video_path) if video_path else os.path.expanduser("~")
+        title = "Load a .dlt2d / .dlt3d file for free measures"
+        pick = None
+        if sys.platform == "linux":
+            pick = show_file_browser(start, title=title, extensions=[".dlt2d", ".dlt3d", ".csv"])
+        else:
+            try:
+                from tkinter import Tk, filedialog
+
+                root = Tk()
+                root.withdraw()
+                root.attributes("-topmost", True)
+                pick = filedialog.askopenfilename(
+                    title=title,
+                    initialdir=start,
+                    filetypes=[("DLT2D / DLT3D", "*.dlt2d *.dlt3d"), ("CSV", "*.csv")],
+                )
+                root.destroy()
+            except Exception:
+                pick = None
+        if not pick:
+            return "Load DLT cancelled"
+        text = _install_frames_calibration(pick, origin="Kick panel", force=True)
+        if text is None or frames_calib.get("path") != str(Path(pick)):
+            return text or "DLT not loaded"
+        panel.calib_file = str(pick)
+        return text
+
+    def _kick_restore_calib() -> str:
+        """Step 1 button: back to the camera of the kick run after a loaded DLT."""
+        run, panel = kick_run_data, kick_panel_obj
+        if run is None or panel is None:
+            return ""
+        _install_run_camera(run)
+        panel.calib_file = ""
+        return "Calibration: back to the camera of the kick run"
+
+    def _cycle_speed_unit() -> str:
+        """Spd button: m/s and km/h together -> m/s -> km/h -> together; the Kick panel follows."""
+        nonlocal speed_display_unit
+        import builtins
+
+        speed_display_unit = quickmeasure.next_speed_unit(speed_display_unit)
+        if kick_panel_obj is not None:
+            kick_panel_obj.speed_unit = speed_display_unit
+        builtins.print(f">> vaila/getpixelvideo: speed unit -> {speed_display_unit}")
+        return f"Speed unit: {_SPEED_UNIT_WORDS[speed_display_unit]}"
+
     def _kick_panel_action(action: tuple[str, ...]) -> str:
         """React to what ``KickPanel.handle_click`` returned; the text is the status message."""
+        nonlocal speed_display_unit
         kind = action[0]
         panel = kick_panel_obj
         if panel is None:
@@ -14194,6 +14582,12 @@ def play_video_with_controls(
                 return session.set_live_mode(action[1]) + " (Q = leave the measure)"
             except quickmeasure.QuickMeasureError as exc:
                 return f"Measure: {exc}"
+        if kind == "ball_track_plane":
+            return _kick_ball_track_to_plane()
+        if kind == "load_calib":
+            return _kick_load_calib()
+        if kind == "restore_calib":
+            return _kick_restore_calib()
         if kind == "ball_to_p0":
             n = _kick_ball_to_p0()
             if n:
@@ -14202,6 +14596,12 @@ def play_video_with_controls(
         if kind == "metrics":
             _kick_update_metrics()
             return ""
+        if kind == "speed_unit":
+            if panel.speed_unit in quickmeasure.SPEED_UNIT_CYCLE:
+                speed_display_unit = panel.speed_unit
+            else:
+                speed_display_unit = panel.speed_unit = "both"
+            return f"Speed unit: {_SPEED_UNIT_WORDS[speed_display_unit]}"
         if kind == "export":
             return _kick_export(action[1])
         if kind == "open":
@@ -14283,19 +14683,29 @@ def play_video_with_controls(
                         width=3 if pid in panel.selected else 2,
                         **geo,
                     )
-        if panel.layers.get("ball") and frame in run.ball_uv:
-            bu, bv = run.ball_uv[frame]
+        ball_run = _kick_run_now() or run  # the ball as the user left it (p0 markers)
+        ball_on = kick_measure.BALL_ID in panel.selected
+        if (panel.layers.get("ball") or ball_on) and frame in ball_run.ball_uv:
+            bu, bv = ball_run.ball_uv[frame]
             centre = (
                 int(bu * zoom_level - crop_x + pad_x),
                 int(bv * zoom_level - crop_y + pad_y),
             )
-            pygame.draw.circle(screen, (0, 0, 0), centre, 12, 4)
-            pygame.draw.circle(screen, (255, 255, 255), centre, 11, 2)
+            xy_m, src_m = _kick_ball_field(frame)
+            draw_kick_ball(
+                screen,
+                centre,
+                zoom_level,
+                font,
+                selected=ball_on,
+                active=panel.active_person == kick_measure.BALL_ID,
+                caption=kick_ball_caption(xy_m, src_m, panel.lang),
+            )
         _texts, on_video = _kick_metric_texts(frame)
         if on_video:
             draw_kick_metric_texts(
                 screen,
-                run,
+                ball_run,
                 frame,
                 on_video,
                 zoom_level,
@@ -14315,6 +14725,7 @@ def play_video_with_controls(
         panel.lang = "pt" if HELP_STATE["lang"] == "pt" else "en"
         if "panel" not in kick_panel_fonts:
             kick_panel_fonts["panel"] = pygame.font.SysFont("verdana,arial,helvetica", 12)
+        _kick_update_metrics()  # recomputes when the ball markers (p0) changed
         texts, _on_video = _kick_metric_texts(frame_count)
         rect = panel.panel_rect(window_width, window_height)
         if panel.is_open:  # the panel paints a translucent veil: opaque below it, so boxes and
@@ -14349,9 +14760,16 @@ def play_video_with_controls(
         if row.empty:
             return f"Line plane: frame {frame} is outside the clicked frames"
         r = row.iloc[0]
+        unit = (
+            kick_panel_obj.speed_unit
+            if kick_panel_obj is not None
+            and kick_panel_obj.speed_unit in quickmeasure.SPEED_UNIT_CYCLE
+            else speed_display_unit
+        )
         text = (
             f"Frame {frame}: s {r['s']:.2f} m  z {r['z']:.2f} m  "
-            f"v {r['speed']:.1f} m/s  a {r['accel']:.1f} m/s²"
+            f"v {quickmeasure.format_speed(float(r['speed']), unit=unit, digits=1)}  "
+            f"a {quickmeasure.format_accel(float(r['accel']), unit=unit, digits=1)}"
         )
         return text if bool(r["clicked"]) else text + " (interpolated)"
 
@@ -15112,6 +15530,7 @@ def play_video_with_controls(
                 frame=frame_count,
                 lang=HELP_STATE["lang"],
                 view_rect=_measure_view_rect(),
+                speed_unit=speed_display_unit,
             )
 
         # Kick Measure: only the layers the Kick panel switched on (pitch lines at the start),
@@ -15121,7 +15540,9 @@ def play_video_with_controls(
         if kick_run_data is not None and quickmeasure_session is not None:
             _kick_hud = _kick_series_hud(frame_count)
             if _kick_hud:
-                _hud_surf = font.render(_kick_hud, True, (255, 255, 255), (0, 0, 0))
+                _hud_surf = render_text_fit(
+                    font, _kick_hud, window_width - 16, (255, 255, 255), (0, 0, 0)
+                )
                 screen.blit(_hud_surf, (8, max(0, window_height - _hud_surf.get_height() - 6)))
         else:
             _kick_hud = ""
@@ -15215,6 +15636,7 @@ def play_video_with_controls(
             open_media_button_rect,  # Open another video / Add video (F8)
             ref3d_button_rect,  # REF3D builder (Shift+R)
             kick_button_rect,  # Kick SAM: open a kick_analysis folder
+            speed_unit_button_rect,  # Spd: speed unit (m/s + km/h, m/s, km/h)
             marker_timeline_rect,
             slider_x,
             slider_y,
@@ -16455,44 +16877,94 @@ def play_video_with_controls(
                         # Buttons 4/5 are the legacy twin of MOUSEWHEEL (which scrolls the panel):
                         # swallowed here so the list does not scroll twice and nothing zooms.
                         continue
+                    _ball_actor = (
+                        kick_measure.BALL_ID in _kp.selected
+                        and _kp.active_person == kick_measure.BALL_ID
+                    )
                     if (
                         event.button == 1
                         and _kp.step in (2, 3)
-                        and (_kp.layers.get("boxes") or _kp.layers.get("pose"))
+                        and (
+                            _kp.layers.get("boxes")
+                            or _kp.layers.get("pose")
+                            or _kp.layers.get("ball")
+                            or _ball_actor
+                        )
                         and not measure_mode
                         and not calib_mode
                     ):
-                        _kvx, _kvy = screen_to_video_coords(
-                            x,
-                            y,
-                            zoom_level=zoom_level,
-                            crop_x=crop_x,
-                            crop_y=crop_y,
-                            pad_x=pad_x,
-                            pad_y=pad_y,
-                        )
-                        _khit = kick_person_hit(
-                            kick_run_data,
-                            frame_count,
-                            _kvx,
-                            _kvy,
-                            visible=_kp.person_visible,
-                            boxes=bool(_kp.layers.get("boxes")),
-                            poses_at=(
-                                kick_pose_by_frame.get(frame_count, {})
-                                if _kp.layers.get("pose")
-                                else None
-                            ),
-                        )
-                        if _khit is not None:
-                            _kp.toggle_person(_khit)
-                            save_message_text = (
-                                f"ID {_khit} {'selected' if _khit in _kp.selected else 'unselected'}"
-                                f" ({len(_kp.selected)} selected)"
+                        if _ball_actor:
+                            # The ball is the active actor: this click places it (marker p0 of
+                            # this frame, in any editor mode); it never selects a person.
+                            _kvx, _kvy = screen_to_video_coords(
+                                x,
+                                y,
+                                zoom_level=zoom_level,
+                                crop_x=crop_x,
+                                crop_y=crop_y,
+                                pad_x=pad_x,
+                                pad_y=pad_y,
                             )
-                            showing_save_message = True
-                            save_message_timer = 60
-                            continue
+                            if (
+                                isinstance(coordinates, dict)
+                                and 0 <= _kvx < original_width
+                                and 0 <= _kvy < original_height
+                            ):
+                                _push_undo()
+                                _krow = coordinates.setdefault(frame_count, [])
+                                if not _krow:
+                                    _krow.append((None, None))
+                                _krow[0] = (float(_kvx), float(_kvy))
+                                if frame_count in deleted_positions:
+                                    deleted_positions[frame_count].discard(0)
+                                selected_marker_idx = 0
+                                save_message_text = (
+                                    f"Ball: p0 at frame {frame_count + 1} "
+                                    f"({_kvx:.0f}, {_kvy:.0f}); positions and metrics follow"
+                                )
+                                showing_save_message = True
+                                save_message_timer = 60
+                                continue
+                        else:
+                            _kvx, _kvy = screen_to_video_coords(
+                                x,
+                                y,
+                                zoom_level=zoom_level,
+                                crop_x=crop_x,
+                                crop_y=crop_y,
+                                pad_x=pad_x,
+                                pad_y=pad_y,
+                            )
+                            _kball_run = _kick_run_now() or kick_run_data
+                            _kball = _kball_run.ball_uv.get(frame_count) if _kball_run else None
+                            _khit = kick_person_hit(
+                                kick_run_data,
+                                frame_count,
+                                _kvx,
+                                _kvy,
+                                visible=_kp.person_visible,
+                                boxes=bool(_kp.layers.get("boxes")),
+                                poses_at=(
+                                    kick_pose_by_frame.get(frame_count, {})
+                                    if _kp.layers.get("pose")
+                                    else None
+                                ),
+                                ball_uv=_kball,
+                                ball_radius=18.0 / max(zoom_level, 0.05),
+                            )
+                            if _khit is not None:
+                                _kp.toggle_person(_khit)
+                                _kwho = "Ball" if _khit == kick_measure.BALL_ID else f"ID {_khit}"
+                                save_message_text = (
+                                    f"{_kwho} "
+                                    f"{'selected' if _khit in _kp.selected else 'unselected'}"
+                                    f" ({len(_kp.selected)} selected)"
+                                )
+                                if _khit == kick_measure.BALL_ID and _khit in _kp.selected:
+                                    save_message_text += ": click on the video now places it (p0)"
+                                showing_save_message = True
+                                save_message_timer = 60
+                                continue
                 # Toolbar / control panel: primary (left) button only — ignore
                 if freekiki_session is not None and event.button in (1, 3):
                     if event.button == 1 and any(
@@ -16677,6 +17149,10 @@ def play_video_with_controls(
                         save_message_text = _prompt_manual_fps()
                         showing_save_message = True
                         save_message_timer = 120
+                    elif speed_unit_button_rect.collidepoint(x, rel_y):
+                        save_message_text = _cycle_speed_unit()
+                        showing_save_message = True
+                        save_message_timer = 90
                     elif guide_toggle_rect.collidepoint(x, rel_y) or guide_button_rect.collidepoint(
                         x, rel_y
                     ):
@@ -17646,6 +18122,7 @@ def play_video_with_controls(
             switch_freekiki_run,
             carried_one_line,
             switch_kick_run,
+            speed_display_unit,  # the Spd choice goes to the next video too
         )
 
     cap.release()
@@ -20813,6 +21290,7 @@ def run_getpixelvideo(
     initial_one_line_csv: str | None = None,
     initial_kick_run: str | None = None,
     initial_calib_frames: str | None = None,
+    initial_speed_unit: str | None = None,
 ):
     # Print the script version and directory
     print(f"Running script: {Path(__file__).name}")
@@ -20909,6 +21387,7 @@ def run_getpixelvideo(
             initial_one_line=initial_one_line,
             initial_kick_run=initial_kick_run,
             initial_calib_frames=initial_calib_frames,
+            initial_speed_unit=initial_speed_unit,
         )
         initial_calib_frames = None  # an explicit calibration file is for the first video only
         initial_track_csv = None  # the preset track is for the first video only
@@ -20916,6 +21395,9 @@ def run_getpixelvideo(
         initial_one_line = result[5] if result and len(result) > 5 else None
         # Tpl -> K: the folder to measure on the video opened next (None for a plain F8).
         initial_kick_run = result[6] if result and len(result) > 6 else None
+        # The speed unit chosen with the Spd button stays for the next video (F8).
+        if result and len(result) > 7 and result[7] in quickmeasure.SPEED_UNIT_CYCLE:
+            initial_speed_unit = result[7]
         # F8 "Open another video" returns (switch_video, new_path, current_dataset_dir, labeling_mode)
         if result and len(result) >= 3 and result[0] == "switch_video":
             if len(result) > 4 and result[4]:
@@ -20994,6 +21476,8 @@ if __name__ == "__main__":
             "  --track-csv PATH  Load a tracking CSV at start-up (no dialog), e.g. a FreeKiki ball track\n"
             "  --ai-models DIR  Folder where the AI Track network is kept (beats VAILA_AI_MODELS_HOME);\n"
             "                  the Net button opens its window (python -m vaila.ai_tracker_hub gui)\n"
+            "  --speed-unit {both,m/s,km/h}  Speed display at start (default both = m/s and km/h\n"
+            "                  together); the Spd toolbar button changes it. CSVs stay in m/s\n"
             "  --one-line CSV  Open in 1-line mode with the points of a *_markers_1_line.csv and add\n"
             "                  to them (build one DLT calibration row over several videos; F8 = next)\n"
             "  --export-bbox-coords PATH  Convert bbox tracking/contours to five coordinate CSVs and exit\n"
@@ -21011,6 +21495,15 @@ if __name__ == "__main__":
             ai_tracker_store.resolve_home()  # creates the folder now: a bad path stops here
         except ValueError as exc:
             raise SystemExit(f"--ai-models: {exc}") from exc
+
+    initial_speed_unit = None
+    if "--speed-unit" in sys.argv:
+        pos = sys.argv.index("--speed-unit")
+        choices = ", ".join(quickmeasure.SPEED_UNIT_CYCLE)
+        if pos + 1 >= len(sys.argv) or sys.argv[pos + 1] not in quickmeasure.SPEED_UNIT_CYCLE:
+            given = sys.argv[pos + 1] if pos + 1 < len(sys.argv) else "nothing"
+            raise SystemExit(f"--speed-unit must be one of {choices} (got: {given})")
+        initial_speed_unit = sys.argv[pos + 1]
 
     if "--export-bbox-coords" in sys.argv:
         idx = sys.argv.index("--export-bbox-coords")
@@ -21165,6 +21658,7 @@ if __name__ == "__main__":
                 initial_source_type="video",
                 initial_fifa_mode=True,
                 freekiki_options=_fk.freekiki_run_options(run),
+                initial_speed_unit=initial_speed_unit,
             )
         raise SystemExit(0)
 
@@ -21187,6 +21681,7 @@ if __name__ == "__main__":
                 initial_source_type="video",
                 initial_fifa_mode=True,
                 freekiki_options=dict(freekiki_options),
+                initial_speed_unit=initial_speed_unit,
             )
         raise SystemExit(0)
 
@@ -21239,4 +21734,5 @@ if __name__ == "__main__":
         initial_one_line_csv=initial_one_line_csv,
         initial_kick_run=initial_kick_run,
         initial_calib_frames=initial_calib_frames,
+        initial_speed_unit=initial_speed_unit,
     )

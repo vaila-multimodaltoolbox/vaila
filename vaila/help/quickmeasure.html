@@ -31,7 +31,7 @@
             <p><strong>Category:</strong> Processing</p>
             <p><strong>File:</strong> vaila/quickmeasure.py</p>
             <p><strong>Version:</strong> 0.4.19</p>
-            <p><strong>Updated:</strong> 24 November 2026</p>
+            <p><strong>Updated:</strong> 07 December 2026</p>
             <p><strong>Author:</strong> Paulo Santiago</p>
             <p><strong>GUI:</strong> Yes (embedded in getpixelvideo.py) &nbsp; <strong>CLI:</strong> Yes (<code>python -m vaila.quickmeasure</code>)</p>
         </div>
@@ -99,7 +99,7 @@
         <h2>Units</h2>
         <ul>
             <li><strong>Uncalibrated session:</strong> pixel units (<code>px</code>, <code>px/s</code>, <code>px/s^2</code>).</li>
-            <li><strong>Calibrated session</strong> (a DLT2D loaded): whatever unit the <code>.ref2d</code> file used (assumed metres — <code>m</code>, <code>m/s</code>, <code>m/s^2</code> — matching <code>dlt2d.py</code>/<code>rec2d.py</code>'s own convention); the caller may override <code>unit_label</code>.</li>
+            <li><strong>Calibrated session</strong> (a DLT2D loaded): whatever unit the <code>.ref2d</code> file used (assumed metres — <code>m</code>, <code>m/s</code>, <code>m/s^2</code> — matching <code>dlt2d.py</code>/<code>rec2d.py</code>'s own convention); the caller may override <code>unit_label</code>. On-screen speed badges have three display states, chosen with the <i>Spd</i> toolbar button of getpixelvideo or the Kick panel toggle: <code>both</code> (default, <code>11.2 m/s (40.3 km/h)</code>), <code>m/s</code> or <code>km/h</code> (×3.6). Stored values, CSVs and exports stay in SI (m/s).</li>
             <li><strong>Hover (MEASURE/CALIB):</strong> after calibration, the control-bar status shows <code>Pix: (x, y)</code> and <code>Real: (X, Y) &lt;unit&gt;</code> for the mouse position (<code>format_hover_coords</code>, frame-aware).</li>
         </ul>
 

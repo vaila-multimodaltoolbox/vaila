@@ -9,7 +9,7 @@
 | **Category** | Analysis |
 | **Arquivo** | `vaila/kick_measure.py` |
 | **Versão** | 0.4.19 |
-| **Atualizado** | 24 de novembro de 2026 |
+| **Atualizado** | 07 de dezembro de 2026 |
 | **Autor** | Paulo Roberto Pereira Santiago |
 | **GUI** | Sim (a medição acontece no `getpixelvideo.py`, com o painel por passos do `kick_panel.py`; este módulo é a lógica por trás) |
 | **CLI** | Sim (`python -m vaila.kick_measure --run PASTA`, `freekiki.py kick-measure PASTA`, `getpixelvideo.py --kick-run PASTA`, `python -m vaila.kick_measure --run PASTA --export-scene SAIDA`, `python -m vaila.kick_measure --run PASTA --write-cameras`, `freekiki.py kick-cameras PASTA`) |
@@ -56,8 +56,8 @@ Por quê: com 31 caixas, rótulos e a bola em p0 desenhados de uma vez, nada pod
 | Passo | O que tem |
 |-------|-----------|
 | **1 Calib** | Quadros contados por fonte de calibração (DLT3D, resolvida, rastreada, aproximada), a fonte **deste** quadro e **Linhas do campo** ligado/desligado. Confira se as linhas do campo ficam sobre o gramado e siga. |
-| **2 Camad.** | Liga **Caixas**, **Pose 2D**, **Bola**, **Rótulos**; filtros por papel **todos / batedor / goleiro / time A / time B / árbitro / marcados**; a lista de pessoas com uma caixa de seleção cada (a roda do mouse sobre o painel rola a lista). Um clique num jogador no vídeo o seleciona. **Bola → marcador p0 (editar / AI Track)** põe a trilha da bola no p0, só quando você aperta. |
-| **3 Métr.** | Escolha a pessoa entre as marcadas, a métrica e, quando precisar, o ponto do corpo, e aperte **+ Adicionar métrica**. Cada métrica adicionada mostra o valor *agora* / *máx* no painel e acima do jogador no vídeo. Abaixo, os botões **Medir à mão** iniciam os modos do Quick Measure: `1` distância, `3` ângulo, `4` velocidade, `7` altura base+topo, `8` plano da linha, `9` tempo de evento, `0` giro, `,` arco, `.` linha de altura. |
+| **2 Camad.** | Liga **Caixas**, **Pose 2D**, **Bola**, **Rótulos**; filtros por papel **todos / batedor / goleiro / time A / time B / árbitro / marcados**; a lista de pessoas com uma caixa de seleção cada (a roda do mouse sobre o painel rola a lista). Um clique num jogador no vídeo o seleciona. A linha **BOLA** no topo da lista (sempre presente, mesmo sem trilha) seleciona a bola como ator, e um clique na bola no vídeo também. **Bola → marcador p0 (editar / AI Track)** põe a trilha da bola no p0, só quando você aperta. |
+| **3 Métr.** | Escolha a pessoa entre as marcadas, a métrica e, quando precisar, o ponto do corpo, e aperte **+ Adicionar métrica**. Cada métrica adicionada mostra o valor *agora* / *máx* no painel e acima do jogador no vídeo. Alterne **m/s + km/h** | **m/s** | **km/h** (padrão `m/s + km/h`, ex. `11.2 m/s (40.3 km/h)`) para como as velocidades aparecem; a mesma escolha é feita pelo botão *Spd* da barra do getpixelvideo; os CSV ficam em m/s. Abaixo, os botões **Medir à mão** iniciam os modos do Quick Measure: `1` distância, `3` ângulo, `4` velocidade, `7` altura base+topo, `8` plano da linha, `9` tempo de evento, `0` giro, `,` arco, `.` linha de altura. |
 | **4 Export** | **mkvis3d C3D**, **Blender BVH + script**, **Métricas CSV** ou **Tudo**; **Abrir mkvis3d** e **Abrir Blender** abrem os visualizadores sem travar a janela. |
 
 Recolha o painel com ▶ e reabra pela aba na borda direita.
@@ -66,14 +66,31 @@ Recolha o painel com ▶ e reabra pela aba na borda direita.
 
 | Métrica | O que é | Unidade |
 |---------|---------|---------|
-| Velocidade no campo (`speed`) | velocidade do ponto dos pés da pessoa no gramado | m/s |
+| Velocidade no campo (`speed`) | velocidade do ponto dos pés da pessoa no gramado | m/s (tela: m/s, km/h ou ambos) |
 | Distância até a bola (`distance_ball`) | ponto dos pés até a bola no gramado | m |
 | Distância até outra pessoa (`distance_person`) | exige uma segunda pessoa marcada | m |
 | Altura de um ponto do corpo (`height_kpt`) | `z` do ponto na pose 3D | m |
 | Altura do salto (`jump`) | subida da pelve sobre a linha de base em pé (mediana dos 10 primeiros quadros válidos); o máximo do resumo é o salto | m |
-| Velocidade de um ponto do corpo (`kpt_speed`) | velocidade 3D do ponto | m/s |
+| Velocidade de um ponto do corpo (`kpt_speed`) | velocidade 3D do ponto | m/s (tela: m/s, km/h ou ambos) |
+| Posição no campo (`position`) | `(x, y)` m de uma pessoa ou da bola (o CSV tem as colunas `... x (m)` / `... y (m)`; `--metric position:-1` é a bola) | m |
+| Velocidade da bola (`ball_speed`) | velocidade da bola no gramado (sem pessoa; `--metric ball_speed:0`). De `ball_3d.csv` ou, se não houver, da trilha da bola cortada pelo plano da bola no gramado (`projected_uv`). Bola no ar não está nesse plano: o valor é horizontal e baixo; use o modo `8` | m/s (tela: m/s, km/h ou ambos) |
 
 Pontos do corpo: `pelvis` (média dos dois quadris), `head`, `neck`, `left_wrist`, `right_wrist`, `left_ankle`, `right_ankle`. Quadros sem dado ficam sem valor (nunca um valor inventado); uma métrica que não pode ser calculada (por exemplo uma distância sem segunda pessoa) diz o motivo.
+
+### A bola como ator
+
+- A linha **BOLA** (passo 2, acima da lista de pessoas; id `-1` no `--metric`) está sempre listada. Selecione marcando a linha ou clicando na bola no vídeo (a camada *Bola* liga). Ela passa a funcionar como uma pessoa: **Velocidade**, **Posição no campo** (x, y m) e **Distância até a pessoa** (a bola e uma pessoa marcada). Métricas de ponto do corpo (altura, salto, velocidade de ponto) e distância até a bola são recusadas para ela.
+- A posição da bola é montada **quadro a quadro**: `ball_3d.csv` onde há linha no campo, senão a trilha de pixels da bola cortada pelo plano da bola no gramado (`projected_uv`). Os quadros de voo, que o pipeline deixa vazios no `ball_3d.csv`, ganham posição e velocidade também. Bola no ar não está nesse plano: esses valores são aproximados (o rótulo mostra `~` antes dos números); para o voo use o modo `8`.
+- **Marcar a bola à mão:** com a bola como ator ativo (passos 2 e 3), um clique no vídeo põe a bola nesse ponto no quadro atual (marcador p0, salvo junto com os marcadores). As posições, as métricas e a exportação acompanham na hora (esses quadros valem mais que o `ball_3d.csv`).
+
+### Bola nas medidas de velocidade
+
+- **Métrica `ball_speed`** (passo 3): velocidade da bola no gramado, escrita ao lado da bola no vídeo; funciona sem pessoa marcada. `distance_ball` também usa a trilha da bola quando o run não tem `ball_3d.csv`.
+- **Trilha da bola → plano** (passo 3): marque a linha do chute com o modo `8` (2 cliques no gramado) e aperte o botão. Cada posição da trilha (marcador p0 onde você editou) entra no plano vertical da linha: s, z, velocidade 3D e aceleração em todos os quadros, sem um clique por quadro (`*_lineplane_series.csv`). Quadros de câmera `approximate` ficam de fora; um `Ctrl+Z` desfaz tudo.
+
+### Calibração fixa ou própria para medidas livres
+
+**Carregar DLT2D / DLT3D...** (passo 1) e **CALIB → L** aceitam `<stem>_frames.dlt3d` / `.dlt2d` (uma linha por quadro), um **`.dlt3d` de câmera fixa** (uma linha, 11 parâmetros: a mesma câmera em todos os quadros, `camera3d`, plano `z = 0` do referencial do arquivo) e um `.dlt2d` de uma linha. **Voltar à câmera do run** desfaz.
 
 ### Exportação
 

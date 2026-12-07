@@ -29,7 +29,7 @@
 <tr><td><strong>Category</strong></td><td>Analysis</td></tr>
 <tr><td><strong>Arquivo</strong></td><td><code>vaila/kick_measure.py</code></td></tr>
 <tr><td><strong>Versão</strong></td><td>0.4.19</td></tr>
-<tr><td><strong>Atualizado</strong></td><td>24 de novembro de 2026</td></tr>
+<tr><td><strong>Atualizado</strong></td><td>07 de dezembro de 2026</td></tr>
 <tr><td><strong>Autor</strong></td><td>Paulo Roberto Pereira Santiago</td></tr>
 <tr><td><strong>GUI</strong></td><td>Sim (a medição acontece no <code>getpixelvideo.py</code>, com o painel por passos do <code>kick_panel.py</code>; este módulo é a lógica por trás)</td></tr>
 <tr><td><strong>CLI</strong></td><td>Sim (<code>python -m vaila.kick_measure --run PASTA</code>, <code>freekiki.py kick-measure PASTA</code>, <code>getpixelvideo.py --kick-run PASTA</code>, <code>python -m vaila.kick_measure --run PASTA --export-scene SAIDA</code>, <code>python -m vaila.kick_measure --run PASTA --write-cameras</code>, <code>freekiki.py kick-cameras PASTA</code>)</td></tr>
@@ -65,19 +65,33 @@
 <tr><th>Passo</th><th>O que tem</th></tr>
 <tr><td><strong>1 Calib</strong></td><td>Quadros contados por fonte de calibração (DLT3D, resolvida, rastreada, aproximada), a fonte <strong>deste</strong> quadro e <strong>Linhas do campo</strong> ligado/desligado. Confira se as linhas do campo ficam sobre o gramado e siga.</td></tr>
 <tr><td><strong>2 Camad.</strong></td><td>Liga <strong>Caixas</strong>, <strong>Pose 2D</strong>, <strong>Bola</strong>, <strong>Rótulos</strong>; filtros por papel <strong>todos / batedor / goleiro / time A / time B / árbitro / marcados</strong>; a lista de pessoas com uma caixa de seleção cada (a roda do mouse sobre o painel rola a lista). Um clique num jogador no vídeo o seleciona. <strong>Bola → marcador p0 (editar / AI Track)</strong> põe a trilha da bola no p0, só quando você aperta.</td></tr>
-<tr><td><strong>3 Métr.</strong></td><td>Escolha a pessoa entre as marcadas, a métrica e, quando precisar, o ponto do corpo, e aperte <strong>+ Adicionar métrica</strong>. Cada métrica adicionada mostra o valor <i>agora</i> / <i>máx</i> no painel e acima do jogador no vídeo. Abaixo, os botões <strong>Medir à mão</strong> iniciam os modos do Quick Measure: <code>1</code> distância, <code>3</code> ângulo, <code>4</code> velocidade, <code>7</code> altura base+topo, <code>8</code> plano da linha, <code>9</code> tempo de evento, <code>0</code> giro, <code>,</code> arco, <code>.</code> linha de altura.</td></tr>
+<tr><td><strong>3 Métr.</strong></td><td>Escolha a pessoa entre as marcadas, a métrica e, quando precisar, o ponto do corpo, e aperte <strong>+ Adicionar métrica</strong>. Cada métrica adicionada mostra o valor <i>agora</i> / <i>máx</i> no painel e acima do jogador no vídeo. Alterne <strong>m/s + km/h</strong> | <strong>m/s</strong> | <strong>km/h</strong> (padrão <code>m/s + km/h</code>, ex. <code>11.2 m/s (40.3 km/h)</code>) para como as velocidades aparecem; a mesma escolha é feita pelo botão <i>Spd</i> da barra do getpixelvideo; os CSV ficam em m/s. Abaixo, os botões <strong>Medir à mão</strong> iniciam os modos do Quick Measure: <code>1</code> distância, <code>3</code> ângulo, <code>4</code> velocidade, <code>7</code> altura base+topo, <code>8</code> plano da linha, <code>9</code> tempo de evento, <code>0</code> giro, <code>,</code> arco, <code>.</code> linha de altura.</td></tr>
 <tr><td><strong>4 Export</strong></td><td><strong>mkvis3d C3D</strong>, <strong>Blender BVH + script</strong>, <strong>Métricas CSV</strong> ou <strong>Tudo</strong>; <strong>Abrir mkvis3d</strong> e <strong>Abrir Blender</strong> abrem os visualizadores sem travar a janela.</td></tr>
 </table>
 <p>Recolha o painel com ▶ e reabra pela aba na borda direita.</p>
+<h3>A bola como ator</h3>
+<ul>
+<li>A linha <strong>BOLA</strong> (passo 2, acima da lista de pessoas; id <code>-1</code> no <code>--metric</code>) está sempre listada. Marque-a ou clique na bola no vídeo (a camada <em>Bola</em> liga). Ela passa a funcionar como uma pessoa: <strong>Velocidade</strong>, <strong>Posição no campo</strong> (x, y m) e <strong>Distância até a pessoa</strong>. Métricas de ponto do corpo e distância até a bola são recusadas para ela.</li>
+<li>A posição da bola é montada <strong>quadro a quadro</strong>: <code>ball_3d.csv</code> onde há linha no campo, senão a trilha de pixels da bola cortada pelo plano da bola no gramado (<code>projected_uv</code>). Os quadros de voo, que o pipeline deixa vazios no <code>ball_3d.csv</code>, ganham posição e velocidade também; são aproximados (o rótulo mostra <code>~</code>); para o voo use o modo <code>8</code>.</li>
+<li><strong>Marcar a bola à mão:</strong> com a bola como ator ativo (passos 2 e 3), um clique no vídeo põe a bola ali no quadro atual (marcador p0). Posições, métricas e exportação acompanham na hora (esses quadros valem mais que o <code>ball_3d.csv</code>).</li>
+</ul>
+<h3>Bola nas medidas de velocidade</h3>
+<ul>
+<li><strong>Métrica <code>ball_speed</code></strong> (passo 3): velocidade da bola no gramado, escrita ao lado da bola no vídeo; sem pessoa (<code>--metric ball_speed:0</code>). De <code>ball_3d.csv</code> ou da trilha da bola cortada pelo plano da bola no gramado (<code>projected_uv</code>); bola no ar não está nesse plano, use o modo <code>8</code>.</li>
+<li><strong>Trilha da bola &rarr; plano</strong> (passo 3): marque a linha do chute com o modo <code>8</code> (2 cliques no gramado) e aperte o bot&atilde;o: cada posição da bola (marcador p0 onde editado) entra no plano vertical da linha, com s, z, velocidade 3D e aceleração sem um clique por quadro (<code>*_lineplane_series.csv</code>). Quadros <code>approximate</code> ficam de fora; um <code>Ctrl+Z</code> desfaz tudo.</li>
+</ul>
+<h3>Calibração fixa ou própria para medidas livres</h3>
+<p><strong>Carregar DLT2D / DLT3D...</strong> (passo 1) e <strong>CALIB &rarr; L</strong> aceitam <code>&lt;stem&gt;_frames.dlt3d</code> / <code>.dlt2d</code> (uma linha por quadro), um <strong><code>.dlt3d</code> de câmera fixa</strong> (uma linha, 11 parâmetros: a mesma câmera em todos os quadros, <code>camera3d</code>, plano <code>z = 0</code> do referencial do arquivo) e um <code>.dlt2d</code> de uma linha. <strong>Voltar à câmera do run</strong> desfaz.</p>
 <h3>Métricas</h3>
 <table>
 <tr><th>Métrica</th><th>O que é</th><th>Unidade</th></tr>
-<tr><td>Velocidade no campo (<code>speed</code>)</td><td>velocidade do ponto dos pés da pessoa no gramado</td><td>m/s</td></tr>
+<tr><td>Velocidade no campo (<code>speed</code>)</td><td>velocidade do ponto dos pés da pessoa no gramado</td><td>m/s (tela: m/s, km/h ou ambos)</td></tr>
 <tr><td>Distância até a bola (<code>distance_ball</code>)</td><td>ponto dos pés até a bola no gramado</td><td>m</td></tr>
 <tr><td>Distância até outra pessoa (<code>distance_person</code>)</td><td>exige uma segunda pessoa marcada</td><td>m</td></tr>
 <tr><td>Altura de um ponto do corpo (<code>height_kpt</code>)</td><td><code>z</code> do ponto na pose 3D</td><td>m</td></tr>
 <tr><td>Altura do salto (<code>jump</code>)</td><td>subida da pelve sobre a linha de base em pé (mediana dos 10 primeiros quadros válidos); o máximo do resumo é o salto</td><td>m</td></tr>
-<tr><td>Velocidade de um ponto do corpo (<code>kpt_speed</code>)</td><td>velocidade 3D do ponto</td><td>m/s</td></tr>
+<tr><td>Posição no campo (<code>position</code>)</td><td>(x, y) m de uma pessoa ou da bola (<code>--metric position:-1</code> é a bola)</td><td>m</td></tr>
+<tr><td>Velocidade de um ponto do corpo (<code>kpt_speed</code>)</td><td>velocidade 3D do ponto</td><td>m/s (tela: m/s, km/h ou ambos)</td></tr>
 </table>
 <p>Pontos do corpo: <code>pelvis</code> (média dos dois quadris), <code>head</code>, <code>neck</code>, <code>left_wrist</code>, <code>right_wrist</code>, <code>left_ankle</code>, <code>right_ankle</code>. Quadros sem dado ficam sem valor (nunca um valor inventado); uma métrica que não pode ser calculada (por exemplo uma distância sem segunda pessoa) diz o motivo.</p>
 <h3>Exportação</h3>

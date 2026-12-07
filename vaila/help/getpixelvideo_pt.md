@@ -6,7 +6,7 @@ A ferramenta Pixel Coordinate Tool (getpixelvideo.py) é uma ferramenta abrangen
 
 **Versão:** 0.4.19  
 **Data:** 28 de Maio de 2026  
-**Atualizado:** 04 de Dezembro de 2026  
+**Atualizado:** 07 de Dezembro de 2026  
 **Autores:** Prof. Dr. Paulo R. P. Santiago, Rafael L. M. Monteiro  
 **Projeto:** *vailá* - Multimodal Toolbox
 
@@ -317,7 +317,7 @@ A câmera de cada quadro (o DLT3D do pipeline, ou uma câmera resolvida com cent
 
 1. **Calib**: quadros por fonte de calibração, a fonte deste quadro, **Linhas do campo** ligado/desligado.
 2. **Camad.**: **Caixas**, **Pose 2D**, **Bola**, **Rótulos**; filtros por papel (todos / batedor / goleiro / time A / time B / árbitro / marcados); a lista de pessoas com caixas de seleção (um clique num jogador no vídeo o seleciona). **Bola → marcador p0 (editar / AI Track)** põe a trilha da bola no p0 só quando você aperta.
-3. **Métr.**: escolha uma pessoa e uma métrica (velocidade no campo, distância até a bola ou até outra pessoa, altura de um ponto do corpo, altura do salto, velocidade de um ponto do corpo), **+ Adicionar métrica**; o valor agora / máx aparece no painel e acima do jogador. **Medir à mão** inicia os modos do Quick Measure abaixo.
+3. **Métr.**: escolha uma pessoa e uma métrica (velocidade no campo, distância até a bola ou até outra pessoa, altura de um ponto do corpo, altura do salto, velocidade de um ponto do corpo), **+ Adicionar métrica**; o valor agora / máx aparece no painel e acima do jogador. A unidade de velocidade tem 3 estados (**m/s e km/h juntos**, **m/s**, **km/h**; padrão: os dois): o botão **Spd** da barra e os botões do passo 3 são um só controle. Define como as velocidades aparecem no painel, nos rótulos e no HUD do modo 8 — os CSV ficam em m/s. **Medir à mão** inicia os modos do Quick Measure abaixo.
 4. **Export**: C3D para o mkvis3d, BVH + script do Blender, CSV de métricas ou tudo, em `<kick_analysis>/processed_kickmeasure_<data_hora>/`; o terminal imprime o comando equivalente `python -m vaila.kick_measure ... --export-scene ...`.
 
 Teclas, no MEASURE (`Q`):
@@ -641,6 +641,21 @@ Sistema de backup integrado para segurança dos dados:
 - **Repositório do Projeto:** https://github.com/paulopreto/vaila-multimodaltoolbox
 
 ## Histórico de Versões
+
+### Versão 0.4.19 (7 de Dezembro de 2026) — Velocidade em m/s e km/h juntas, com um botão
+
+- Novo botão **Spd** na barra de ferramentas (linha de cima, logo depois do **FPS**; sempre presente, com ou sem um run Kick). Cada clique vai **m/s · km/h → m/s → km/h → m/s · km/h** (padrão: os dois). O rodapé diz o novo estado e o terminal imprime `>> vaila/getpixelvideo: speed unit -> ...`.
+- Os valores de velocidade (selos de velocidade / aceleração do Quick Measure, métricas do Kick no painel e sobre os jogadores, velocidade da bola, HUD do modo 8) mostram **as duas unidades** (`11.2 m/s (40.3 km/h)`) ou a escolhida. Os botões de unidade do passo 3 do painel Kick (agora três) e o botão da barra são o mesmo estado.
+- `--speed-unit {both,m/s,km/h}` abre naquele estado; ele sobrevive ao **F8** (abrir outro vídeo).
+- Valores guardados, o CSV de resultados e todas as exportações continuam em **m/s**.
+
+### Versão 0.4.19 (6 de Dezembro de 2026) — Kick Measure: velocidade da bola, DLT própria, export 3D
+
+- Painel Kick: a bola é um **ator** (a linha **BOLA** acima da lista de pessoas, ou um clique na bola no vídeo). Velocidade, **Posição no campo** (x, y m) e distância até uma pessoa funcionam para ela, com posição em **todos** os quadros (os quadros de voo que o `ball_3d.csv` deixa vazios vêm da trilha de pixels, marcados com `~`). Com a bola como ator ativo, um clique no vídeo a posiciona (marcador p0) e as métricas e a exportação acompanham.
+
+- Painel Kick, passo 3: métrica **Velocidade da bola** (sem pessoa, escrita ao lado da bola) e **Trilha da bola → plano**, que põe toda a trilha da bola no plano da linha do modo `8` (s, z, velocidade 3D e aceleração sem um clique por quadro).
+- Painel Kick, passo 1: **Carregar DLT2D / DLT3D...** carrega um `.dlt3d` / `.dlt2d` de câmera fixa (uma linha) ou por quadro para as medidas livres; **Voltar à câmera do run** desfaz.
+- Exportação: sem pasta `<stem>_3d_*` no run, usa a mais nova ao lado do vídeo ou pede a pasta; uma exportação que falha não deixa mais uma pasta `processed_kickmeasure_*` vazia.
 
 ### Versão 0.4.19 (4 de Dezembro de 2026) — A barra de quadros chega ao último quadro; nome do arquivo e FPS no título
 

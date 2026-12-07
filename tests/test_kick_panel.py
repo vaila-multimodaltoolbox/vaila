@@ -76,11 +76,13 @@ def test_constants_match_design():
     assert kp.LAYERS == ("field", "boxes", "pose", "ball", "labels")
     assert kp.METRIC_KINDS == (
         "speed",
+        "position",
         "distance_ball",
         "distance_person",
         "height_kpt",
         "jump",
         "kpt_speed",
+        "ball_speed",
     )
     assert "pelvis" in kp.BODY_POINTS and len(kp.BODY_POINTS) == 7
     assert [k for k, _ in kp.MANUAL_MODES] == ["1", "3", "4", "7", "8", "9", "0", ",", "."]
@@ -100,6 +102,30 @@ def test_defaults():
     assert panel.role_filter == "all"
     assert panel.selected == set() and panel.active_person is None
     assert panel.metrics == [] and panel.last_export == "" and panel.message == ""
+    assert panel.speed_unit == "both"
+    assert panel.kind_label("speed") == "Speed (m/s · km/h)"
+    assert panel.kind_label("ball_speed") == "Ball speed on the grass (m/s · km/h)"
+
+
+def test_step3_speed_unit_toggle(font):
+    panel = make_panel()
+    panel.step = 3
+    render(panel, font, size=(1920, 1080, 950))
+    for key in ("speed_unit:both", "speed_unit:m/s", "speed_unit:km/h"):
+        assert key in panel.hit_rects
+    rects = [panel.hit_rects[f"speed_unit:{u}"] for u in ("both", "m/s", "km/h")]
+    assert rects[0].right <= rects[1].left and rects[1].right <= rects[2].left
+    assert rects[2].right <= panel.panel_rect(1920, 950).right
+    assert panel.speed_unit == "both"
+    assert click(panel, "speed_unit:m/s") == ("speed_unit",)
+    assert panel.speed_unit == "m/s"
+    assert panel.kind_label("speed") == "Speed (m/s)"
+    assert click(panel, "speed_unit:km/h") == ("speed_unit",)
+    assert panel.speed_unit == "km/h"
+    assert panel.kind_label("kpt_speed") == "Speed of body point (km/h)"
+    assert click(panel, "speed_unit:both") == ("speed_unit",)
+    assert panel.speed_unit == "both"
+    assert panel.kind_label("kpt_speed") == "Speed of body point (m/s · km/h)"
 
 
 def test_metric_request_key_stable():
@@ -271,21 +297,35 @@ def test_role_filter_and_person_visible(font):
     assert all(panel.person_visible(p.id) for p in panel.people)
     assert not panel.person_visible(9999)
     panel.role_filter = "kicker"
-    assert [p.id for p in panel.people if panel.person_visible(p.id)] == [1, 5, 9, 13, 17, 21, 25]
+    # the ball (-1) is an actor that no role filter hides
+    assert [p.id for p in panel.people if panel.person_visible(p.id)] == [
+        kp.BALL_ID,
+        1,
+        5,
+        9,
+        13,
+        17,
+        21,
+        25,
+    ]
     panel.role_filter = "keeper"
-    assert all(
-        panel.people[i - 1].role == "keeper" for i in range(1, 26) if panel.person_visible(i)
-    )
+    assert all(panel.people[i].role == "keeper" for i in range(1, 26) if panel.person_visible(i))
     panel.role_filter = "referee"
-    assert {p.role for p in panel.people if panel.person_visible(p.id)} == {"referee"}
+    assert {p.role for p in panel.people if p.id != kp.BALL_ID and panel.person_visible(p.id)} == {
+        "referee"
+    }
     panel.role_filter = "team A"
-    assert {p.team for p in panel.people if panel.person_visible(p.id)} == {"A"}
+    assert {p.team for p in panel.people if p.id != kp.BALL_ID and panel.person_visible(p.id)} == {
+        "A"
+    }
     panel.role_filter = "team B"
-    assert {p.team for p in panel.people if panel.person_visible(p.id)} == {"B"}
+    assert {p.team for p in panel.people if p.id != kp.BALL_ID and panel.person_visible(p.id)} == {
+        "B"
+    }
     panel.role_filter = "selected"
-    assert not any(panel.person_visible(p.id) for p in panel.people)
+    assert not any(panel.person_visible(p.id) for p in panel.people if p.id != kp.BALL_ID)
     panel.toggle_person(7)
-    assert [p.id for p in panel.people if panel.person_visible(p.id)] == [7]
+    assert [p.id for p in panel.people if p.id != kp.BALL_ID and panel.person_visible(p.id)] == [7]
 
 
 def test_step2_role_chip_and_person_click(font):
@@ -340,7 +380,7 @@ def test_clipped_person_rows_hit_only_visible_part(font):
     panel.handle_wheel(area.center, -1)
     render(panel, font)
     for key, r in panel.hit_rects.items():
-        if key.startswith("person:"):
+        if key.startswith("person:") and key != f"person:{kp.BALL_ID}":  # the ball row is fixed
             assert area.contains(r)
 
 
@@ -605,7 +645,11 @@ def test_scroll_lists_move_by_whole_rows(font, name, page):
         assert panel.scroll[name] % row_h == 0
         assert area.h % row_h == 0
         prefix = {"people": "person:", "kinds": "kind:", "metrics": "remove:"}[name]
-        rows = [r for k, r in panel.hit_rects.items() if k.startswith(prefix)]
+        rows = [
+            r
+            for k, r in panel.hit_rects.items()
+            if k.startswith(prefix) and k != f"person:{kp.BALL_ID}"  # the ball row is fixed
+        ]
         assert rows and min(r.y for r in rows) >= area.y - 1
         assert all(area.y <= r.y and r.bottom <= area.bottom + row_h for r in rows)
 
@@ -677,3 +721,112 @@ def test_step1_counts_the_tracked_frames(font):
         texts = " | ".join(k[1] for k in panel._text_cache)
         assert f"{name}: 42/169" in texts
         assert name in panel._t("source_help")
+
+
+def test_ball_speed_needs_no_person_and_keeps_one_entry():
+    panel = make_panel()
+    panel.pending_kind = "ball_speed"
+    req = panel.add_metric()
+    assert req == kp.MetricRequest("ball_speed", kp.BALL_ID) and req.key() == "ball_speed:-1"
+    panel.add_metric()
+    assert len(panel.metrics) == 1
+    assert panel.metric_label(req) == "Ball speed"  # no "ID n"
+    panel.lang = "pt"
+    assert panel.metric_label(req) == "Velocidade da bola"
+    panel.remove_metric(req.key())
+    assert panel.metrics == []
+
+
+def test_ball_speed_without_a_ball_track_is_refused():
+    panel = make_panel(has_ball=False)
+    panel.pending_kind = "ball_speed"
+    with pytest.raises(ValueError, match="no ball"):
+        panel.add_metric()
+
+
+def test_step3_ball_speed_add_click_and_track_button(font):
+    panel = make_panel()
+    panel.step = 3
+    render(panel, font, size=(1920, 1080, 950))
+    assert click(panel, "kind:ball_speed") == ("consumed",)
+    assert click(panel, "add_metric") == ("metrics",)
+    assert [m.kind for m in panel.metrics] == ["ball_speed"]
+    assert click(panel, "ball_track_plane") == ("ball_track_plane",)
+    no_ball = make_panel(has_ball=False)
+    no_ball.step = 3
+    render(no_ball, font, size=(1920, 1080, 950))
+    assert click(no_ball, "ball_track_plane") == ("consumed",)
+
+
+def test_step3_track_button_reachable_on_short_video(font):
+    panel = make_panel()
+    panel.step = 3
+    _, rect = render(panel, font)
+    assert rect.contains(panel.hit_rects["ball_track_plane"])
+    for key, _ in kp.MANUAL_MODES:
+        assert not panel.hit_rects[f"measure:{key}"].colliderect(
+            panel.hit_rects["ball_track_plane"]
+        )
+
+
+def test_step1_load_calibration_buttons(font):
+    panel = make_panel()
+    render(panel, font, size=(1920, 1080, 950))
+    assert click(panel, "load_calib") == ("load_calib",)
+    assert "restore_calib" not in panel.hit_rects  # only after a file was loaded
+    panel.calib_file = "/data/cams/fixed.dlt3d"
+    render(panel, font, size=(1920, 1080, 950))
+    assert click(panel, "restore_calib") == ("restore_calib",)
+
+
+# --- the ball as an actor (always listed, selectable, measurable) ---------------------------------
+def test_ball_is_an_actor_listed_first_and_always_visible(font):
+    panel = make_panel()
+    assert panel.people[0].id == kp.BALL_ID and panel.people[0].role == "ball"
+    panel.role_filter = "keeper"
+    assert panel.person_visible(kp.BALL_ID)
+    panel.step = 2
+    render(panel, font)
+    assert f"person:{kp.BALL_ID}" in panel.hit_rects
+    assert click(panel, f"person:{kp.BALL_ID}") == ("selection",)
+    assert kp.BALL_ID in panel.selected and panel.active_person == kp.BALL_ID
+    assert panel.layers["ball"] is True  # a selected ball is drawn
+
+
+def test_ball_row_is_listed_even_without_a_track(font):
+    panel = kp.KickPanel([], {"dlt3d": 10}, 10, has_ball=False)
+    assert [p.id for p in panel.people] == [kp.BALL_ID] and panel.people[0].n == 0
+    panel.step = 2
+    render(panel, font)
+    assert f"person:{kp.BALL_ID}" in panel.hit_rects
+    assert f"person:{kp.BALL_ID}" not in panel.disabled
+
+
+def test_ball_actor_adds_speed_position_and_distance_but_no_body_metrics():
+    panel = make_panel()
+    panel.toggle_person(kp.BALL_ID)
+    for kind in ("speed", "position"):
+        panel.pending_kind = kind
+        req = panel.add_metric()
+        assert req == kp.MetricRequest(kind, kp.BALL_ID)
+    assert panel.metric_label(panel.metrics[1]).endswith("BALL")
+    for kind in ("height_kpt", "jump", "kpt_speed", "distance_ball"):
+        panel.pending_kind = kind
+        with pytest.raises(ValueError):
+            panel.add_metric()
+    panel.toggle_person(5)
+    panel.pending_kind = "distance_person"
+    req = panel.add_metric()  # active = ball, the other = the person
+    assert (req.person, req.other) == (kp.BALL_ID, 5)
+    panel.lang = "pt"
+    assert "BOLA" in panel.metric_label(req) and "ID 5" in panel.metric_label(req)
+
+
+def test_person_to_ball_distance_uses_the_ball_as_the_other_actor():
+    panel = make_panel()
+    panel.toggle_person(7)
+    panel.toggle_person(kp.BALL_ID)
+    panel.active_person = 7
+    panel.pending_kind = "distance_person"
+    req = panel.add_metric()
+    assert (req.person, req.other) == (7, kp.BALL_ID)

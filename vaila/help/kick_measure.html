@@ -29,7 +29,7 @@
 <tr><td><strong>Category</strong></td><td>Analysis</td></tr>
 <tr><td><strong>File</strong></td><td><code>vaila/kick_measure.py</code></td></tr>
 <tr><td><strong>Version</strong></td><td>0.4.19</td></tr>
-<tr><td><strong>Updated</strong></td><td>24 November 2026</td></tr>
+<tr><td><strong>Updated</strong></td><td>07 December 2026</td></tr>
 <tr><td><strong>Author</strong></td><td>Paulo Roberto Pereira Santiago</td></tr>
 <tr><td><strong>GUI</strong></td><td>Yes (measuring happens in <code>getpixelvideo.py</code>, with the step panel of <code>kick_panel.py</code>; this module is the logic behind it)</td></tr>
 <tr><td><strong>CLI</strong></td><td>Yes (<code>python -m vaila.kick_measure --run DIR</code>, <code>freekiki.py kick-measure DIR</code>, <code>getpixelvideo.py --kick-run DIR</code>, <code>python -m vaila.kick_measure --run DIR --export-scene OUT</code>, <code>python -m vaila.kick_measure --run DIR --write-cameras</code>, <code>freekiki.py kick-cameras DIR</code>)</td></tr>
@@ -65,19 +65,34 @@
 <tr><th>Step</th><th>What it has</th></tr>
 <tr><td><strong>1 Calib</strong></td><td>Frames counted by calibration source (DLT3D, solved, tracked, approximate), the source of <strong>this</strong> frame, and <strong>Field lines</strong> on/off. Check that the pitch lines sit on the grass, then go on.</td></tr>
 <tr><td><strong>2 Layers</strong></td><td>Toggles <strong>Boxes</strong>, <strong>Pose 2D</strong>, <strong>Ball</strong>, <strong>Labels</strong>; role chips <strong>all / kicker / keeper / team A / team B / referee / selected</strong>; the list of people with a checkbox each (the wheel over the panel scrolls it). A click on a player in the video selects it. <strong>Ball → marker p0 (edit / AI Track)</strong> puts the ball track into p0, only when you press it.</td></tr>
-<tr><td><strong>3 Metrics</strong></td><td>Choose the person among the selected ones, the metric and, when needed, the body point, then <strong>+ Add metric</strong>. Each added metric shows the value <i>now</i> / <i>max</i> in the panel and above the player in the video. Below, <strong>Measure by hand</strong> buttons start the Quick Measure modes: <code>1</code> distance, <code>3</code> angle, <code>4</code> velocity, <code>7</code> height base+top, <code>8</code> line plane, <code>9</code> event time, <code>0</code> spin, <code>,</code> arc, <code>.</code> height line.</td></tr>
+<tr><td><strong>3 Metrics</strong></td><td>Choose the person among the selected ones, the metric and, when needed, the body point, then <strong>+ Add metric</strong>. Each added metric shows the value <i>now</i> / <i>max</i> in the panel and above the player in the video. Toggle <strong>m/s + km/h</strong> | <strong>m/s</strong> | <strong>km/h</strong> (default <code>m/s + km/h</code>, e.g. <code>11.2 m/s (40.3 km/h)</code>) for how speeds are shown; the same choice is made by the <i>Spd</i> button of the getpixelvideo toolbar; CSVs stay in m/s. <strong>Ball speed on the grass</strong> needs no person. <strong>Ball track &rarr; plane</strong> (next to <i>Measure by hand</i>) puts the whole ball track into the plane of the line of mode <code>8</code>. Below, <strong>Measure by hand</strong> buttons start the Quick Measure modes: <code>1</code> distance, <code>3</code> angle, <code>4</code> velocity, <code>7</code> height base+top, <code>8</code> line plane, <code>9</code> event time, <code>0</code> spin, <code>,</code> arc, <code>.</code> height line.</td></tr>
 <tr><td><strong>4 Export</strong></td><td><strong>mkvis3d C3D</strong>, <strong>Blender BVH + script</strong>, <strong>Metrics CSV</strong> or <strong>All</strong>; <strong>Open mkvis3d</strong> and <strong>Open Blender</strong> launch the viewers without blocking the window.</td></tr>
 </table>
 <p>Collapse the panel with ▶ and reopen it from the tab at the right edge.</p>
+<h3>The ball as an actor</h3>
+<ul>
+<li>The <strong>BALL</strong> row (step 2, above the people list; id <code>-1</code> in <code>--metric</code>) is always listed. Tick it or click the ball in the video (the <em>Ball</em> layer turns on). It then works like a person: <strong>Speed</strong>, <strong>Position on the pitch</strong> (x, y m) and <strong>Distance to person</strong>. Body-point metrics and distance to the ball are refused for it.</li>
+<li>The ball position is built <strong>frame by frame</strong>: <code>ball_3d.csv</code> where it has an on-field row, else the ball pixel track cut with the plane of the ball on the grass (<code>projected_uv</code>). The flight frames, which the pipeline leaves empty in <code>ball_3d.csv</code>, get a position and a speed too; they are approximate (the label shows <code>~</code>); for the flight use mode <code>8</code>.</li>
+<li><strong>Place the ball by hand:</strong> while the ball is the active actor (steps 2 and 3), a click on the video puts the ball there in the current frame (marker p0). Positions, metrics and the export follow at once (those frames win over <code>ball_3d.csv</code>).</li>
+</ul>
+<h3>Ball in the speed measures</h3>
+<ul>
+<li><strong>Panel metric <code>ball_speed</code></strong> (step 3): speed of the ball on the grass, shown next to the ball in the video; no person needed (<code>--metric ball_speed:0</code>). From <code>ball_3d.csv</code>, else the ball track cut with the plane of the ball on the grass (<code>projected_uv</code>); a ball in the air is not on that plane, so use mode <code>8</code>. <code>distance_ball</code> falls back to the track too.</li>
+<li><strong>Ball track &rarr; plane</strong> (step 3): mark the kick line with mode <code>8</code> (2 clicks on the grass), then press the button: every ball position (marker p0 where edited) goes into the vertical plane of the line, giving s, z, 3D speed and acceleration with no click per frame (<code>*_lineplane_series.csv</code>). <code>approximate</code> frames are left out; one <code>Ctrl+Z</code> undoes it all.</li>
+</ul>
+<h3>Fixed or own calibration for free measures</h3>
+<p><strong>Load DLT2D / DLT3D...</strong> (step 1) and <strong>CALIB &rarr; L</strong> accept <code>&lt;stem&gt;_frames.dlt3d</code> / <code>.dlt2d</code> (one row per frame), a <strong>fixed-camera <code>.dlt3d</code></strong> (one row, 11 parameters: the same camera in every frame, <code>camera3d</code>, plane <code>z = 0</code> of the file's frame of reference) and a one-row <code>.dlt2d</code>. <strong>Back to the run camera</strong> undoes it.</p>
+<p>Export: the folder <code>processed_kickmeasure_*</code> is created only when there is something to write. When the run has no <code>&lt;stem&gt;_3d_*</code> folder (pipeline stopped before the 3D stage) the newest one next to the video with <code>poses_3d_on_field.csv</code> is used, else the export asks you to pick one.</p>
 <h3>Metrics</h3>
 <table>
 <tr><th>Metric</th><th>What it is</th><th>Unit</th></tr>
-<tr><td>Speed on the pitch (<code>speed</code>)</td><td>speed of the feet point of the person on the grass</td><td>m/s</td></tr>
+<tr><td>Speed on the pitch (<code>speed</code>)</td><td>speed of the feet point of the person on the grass</td><td>m/s (display: m/s, km/h or both)</td></tr>
 <tr><td>Distance to the ball (<code>distance_ball</code>)</td><td>feet point to the ball on the grass</td><td>m</td></tr>
 <tr><td>Distance to another person (<code>distance_person</code>)</td><td>needs a second selected person</td><td>m</td></tr>
 <tr><td>Height of a body point (<code>height_kpt</code>)</td><td><code>z</code> of the point in the 3D pose</td><td>m</td></tr>
 <tr><td>Jump height (<code>jump</code>)</td><td>rise of the pelvis over the standing baseline (median of the first 10 valid frames); the summary max is the jump</td><td>m</td></tr>
-<tr><td>Speed of a body point (<code>kpt_speed</code>)</td><td>3D speed of the point</td><td>m/s</td></tr>
+<tr><td>Position on the pitch (<code>position</code>)</td><td>(x, y) m of a person or of the ball (<code>--metric position:-1</code> is the ball)</td><td>m</td></tr>
+<tr><td>Speed of a body point (<code>kpt_speed</code>)</td><td>3D speed of the point</td><td>m/s (display: m/s, km/h or both)</td></tr>
 </table>
 <p>Body points: <code>pelvis</code> (mean of both hips), <code>head</code>, <code>neck</code>, <code>left_wrist</code>, <code>right_wrist</code>, <code>left_ankle</code>, <code>right_ankle</code>. Frames without data give no value (never an invented one); a metric that cannot be computed (for example a distance with no second person) says why.</p>
 <h3>Export</h3>

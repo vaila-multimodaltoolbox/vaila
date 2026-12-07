@@ -6,7 +6,7 @@ Author: Paulo Roberto Pereira Santiago
 Email: paulosantiago@usp.br
 GitHub: https://github.com/vaila-multimodaltoolbox/vaila
 Creation Date: 23 November 2026
-Update Date: 24 November 2026
+Update Date: 07 December 2026
 Version: 0.4.19
 
 Description:
@@ -15,12 +15,14 @@ Description:
     everything at once:
 
     1. Calibration - how many frames have a DLT3D / solved / approximate camera,
-       which source the current frame uses, and the pitch-lines toggle.
+       which source the current frame uses, the pitch-lines toggle, and a button to load a
+       .dlt2d / .dlt3d of your own for the free measures.
     2. Layers - switch on only what is needed (boxes, pose, ball, labels), filter
        people by role / team, tick the people to measure; the ball can be copied
        into marker p0 for editing / AI Track.
     3. Metrics - choose the active person, a metric kind (and a body point), add it
-       to the list, or jump to a hand-measure mode (Quick Measure).
+       to the list, or jump to a hand-measure mode (Quick Measure). The ball speed needs no
+       person; "ball track -> plane" feeds the ball track to the line plane of mode 8.
     4. Export - mkvis3d (.c3d), Blender (.bvh) and metrics CSV, then open the result
        in the 3D viewer or in Blender.
 
@@ -34,8 +36,13 @@ Description:
         ("layers",)                      a layer toggle changed (see ``layers``)
         ("selection",)                   selected people / role filter changed
         ("metrics",)                     the metric list changed
+        ("speed_unit",)                  display unit toggled (``speed_unit`` is ``both``,
+                                         ``m/s`` or ``km/h``; default ``both``)
         ("measure", "<key>")             start a hand-measure mode (key of MANUAL_MODES)
         ("ball_to_p0",)                  copy the ball track into marker p0
+        ("ball_track_plane",)            put the ball track in the line plane of mode 8
+        ("load_calib",)                  pick a .dlt2d / .dlt3d for free measures
+        ("restore_calib",)               back to the camera of the kick run
         ("export", "mkvis3d"|"blender"|"metrics"|"all")
         ("open", "mkvis3d"|"blender")
 
@@ -62,11 +69,26 @@ from dataclasses import dataclass
 
 import pygame
 
+try:  # the 3-state speed-unit helpers live in quickmeasure (no import cycle: it never imports us)
+    from .quickmeasure import SPEED_UNIT_CYCLE, speed_unit_title
+except ImportError:
+    from quickmeasure import SPEED_UNIT_CYCLE, speed_unit_title  # ty: ignore[unresolved-import]
+
 PANEL_WIDTH = 320
 TAB_WIDTH = 28  # width of the strip that reopens a closed panel
 STEPS = ("calibration", "layers", "metrics", "export")
 LAYERS = ("field", "boxes", "pose", "ball", "labels")  # default: field on, the rest off
-METRIC_KINDS = ("speed", "distance_ball", "distance_person", "height_kpt", "jump", "kpt_speed")
+METRIC_KINDS = (
+    "speed",
+    "position",
+    "distance_ball",
+    "distance_person",
+    "height_kpt",
+    "jump",
+    "kpt_speed",
+    "ball_speed",
+)
+BALL_ID = -1  # the "person" of a ball metric (same value as kick_measure.BALL_ID)
 BODY_POINTS = (
     "pelvis",
     "head",
@@ -90,6 +112,8 @@ MANUAL_MODES = (
 ROLE_FILTERS = ("all", "kicker", "keeper", "team A", "team B", "referee", "selected")
 
 _POINT_KINDS = ("height_kpt", "kpt_speed")  # kinds that need a body point
+_BALL_KINDS = ("ball_speed",)  # kinds of the ball: no person needed
+_BALL_REFUSED = ("distance_ball", "height_kpt", "jump", "kpt_speed")  # not for the ball as actor
 _FIXED_POINT = {"jump": "pelvis"}
 
 # --- colours ---------------------------------------------------------------
@@ -146,12 +170,17 @@ _TEXTS: dict[str, dict[str, str]] = {
         "layer_labels": "Labels",
         "show": "Show",
         "ball_to_p0": "Ball -> marker p0 (edit / AI Track)",
-        "people": "People {shown}/{total} - selected {sel}",
+        "ball_track_plane": "Ball track -> plane",
+        "load_calib": "Load DLT2D / DLT3D...",
+        "restore_calib": "Back to the run camera",
+        "calib_loaded": "Loaded: {name}",
+        "people": "People {shown}/{total} · {sel} sel.",
         "no_people": "(no people for this filter)",
         "no_pose": "no pose",
         "person": "Person",
         "person_none": "(none selected)",
         "metric": "Metric",
+        "speed_unit": "Speed unit",
         "point": "Body point",
         "point_fixed": "Body point: pelvis (fixed)",
         "add": "+ Add metric",
@@ -172,6 +201,11 @@ _TEXTS: dict[str, dict[str, str]] = {
         "collapse": "Hide panel",
         "err_none": "Select a person first (step 2).",
         "err_second": "Select a second person.",
+        "err_ball": "This run has no ball track.",
+        "err_ball_kind": "This metric does not apply to the ball: use Speed, Position or Distance.",
+        "ball_name": "BALL",
+        "ball_row": "BALL · {n} fr.",
+        "ball_row_none": "BALL · no track",
     },
     "pt": {
         "tab1": "1 Calib",
@@ -198,12 +232,17 @@ _TEXTS: dict[str, dict[str, str]] = {
         "layer_labels": "Rótulos",
         "show": "Mostrar",
         "ball_to_p0": "Bola -> marcador p0 (editar / AI Track)",
-        "people": "Pessoas {shown}/{total} - marcadas {sel}",
+        "ball_track_plane": "Trilha da bola -> plano",
+        "load_calib": "Carregar DLT2D / DLT3D...",
+        "restore_calib": "Voltar à câmera do run",
+        "calib_loaded": "Carregado: {name}",
+        "people": "Pessoas {shown}/{total} · {sel} marc.",
         "no_people": "(nenhuma pessoa neste filtro)",
         "no_pose": "sem pose",
         "person": "Pessoa",
         "person_none": "(nenhuma marcada)",
         "metric": "Métrica",
+        "speed_unit": "Unidade de velocidade",
         "point": "Ponto do corpo",
         "point_fixed": "Ponto do corpo: pelve (fixo)",
         "add": "+ Adicionar métrica",
@@ -224,27 +263,38 @@ _TEXTS: dict[str, dict[str, str]] = {
         "collapse": "Ocultar painel",
         "err_none": "Marque uma pessoa primeiro (passo 2).",
         "err_second": "Marque uma segunda pessoa.",
+        "err_ball": "Este run não tem trilha da bola.",
+        "err_ball_kind": "Esta métrica não vale para a bola: use Velocidade, Posição ou Distância.",
+        "ball_name": "BOLA",
+        "ball_row": "BOLA · {n} qd.",
+        "ball_row_none": "BOLA · sem trilha",
     },
 }
 
+# ``{u}`` is filled with ``speed_unit_title(panel.speed_unit)`` (``m/s · km/h``, ``m/s`` or ``km/h``).
 _KIND_LABELS = {
     "en": {
-        "speed": "Speed (m/s)",
+        "speed": "Speed ({u})",
+        "position": "Position on the pitch (x, y m)",
         "distance_ball": "Distance to ball (m)",
         "distance_person": "Distance to person (m)",
         "height_kpt": "Height of body point (m)",
         "jump": "Jump height (m)",
-        "kpt_speed": "Speed of body point (m/s)",
+        "kpt_speed": "Speed of body point ({u})",
+        "ball_speed": "Ball speed on the grass ({u})",
     },
     "pt": {
-        "speed": "Velocidade (m/s)",
+        "speed": "Velocidade ({u})",
+        "position": "Posição no campo (x, y m)",
         "distance_ball": "Distância até a bola (m)",
         "distance_person": "Distância até a pessoa (m)",
         "height_kpt": "Altura de ponto do corpo (m)",
         "jump": "Altura do salto (m)",
-        "kpt_speed": "Velocidade de ponto do corpo (m/s)",
+        "kpt_speed": "Velocidade de ponto do corpo ({u})",
+        "ball_speed": "Velocidade da bola no gramado ({u})",
     },
 }
+_SPEED_KINDS = frozenset({"speed", "kpt_speed", "ball_speed"})
 _POINT_LABELS = {
     "en": {
         "pelvis": "pelvis",
@@ -268,19 +318,23 @@ _POINT_LABELS = {
 _METRIC_NAMES = {
     "en": {
         "speed": "Speed",
+        "position": "Position",
         "distance_ball": "Distance to ball",
         "distance_person": "Distance",
         "height_kpt": "Height",
         "jump": "Jump",
         "kpt_speed": "Point speed",
+        "ball_speed": "Ball speed",
     },
     "pt": {
         "speed": "Velocidade",
+        "position": "Posição",
         "distance_ball": "Distância até a bola",
         "distance_person": "Distância",
         "height_kpt": "Altura",
         "jump": "Salto",
         "kpt_speed": "Velocidade do ponto",
+        "ball_speed": "Velocidade da bola",
     },
 }
 _ROLE_LABELS = {
@@ -293,6 +347,7 @@ _ROLE_LABELS = {
         "referee": "referee",
         "selected": "selected",
         "other": "other",
+        "ball": "ball",
     },
     "pt": {
         "all": "todos",
@@ -303,6 +358,7 @@ _ROLE_LABELS = {
         "referee": "árbitro",
         "selected": "marcados",
         "other": "outro",
+        "ball": "bola",
     },
 }
 _MANUAL_LABELS = {
@@ -377,8 +433,15 @@ class KickPanel:
         lang: str = "en",
         has_pose: bool = True,
         has_ball: bool = True,
+        ball_frames: int | None = None,
     ) -> None:
-        self.people: list[PanelPerson] = sorted(people, key=lambda p: p.id)
+        # The ball is an actor like a person (always listed, first): it is selected, measured and
+        # clicked in the video the same way; its row says when there is no track yet.
+        n_ball = int(ball_frames) if ball_frames is not None else (int(n_frames) if has_ball else 0)
+        ball = PanelPerson(BALL_ID, role="ball", n=n_ball, has_pose=True)
+        self.people: list[PanelPerson] = sorted(
+            [p for p in people if p.id != BALL_ID] + [ball], key=lambda p: p.id
+        )
         self.calib_counts: dict[str, int] = dict(calib_counts)
         self.n_frames = int(n_frames)
         self.lang = "pt" if lang == "pt" else "en"
@@ -396,6 +459,9 @@ class KickPanel:
         self.metrics: list[MetricRequest] = []
         self.last_export: str = ""
         self.message: str = ""
+        self.calib_file: str = ""  # a DLT2D / DLT3D loaded for free measures ("" = the run camera)
+        # Display-only: stored metric series stay in m/s; host formats with this preference.
+        self.speed_unit: str = "both"  # "both" | "m/s" | "km/h" (SPEED_UNIT_CYCLE)
 
         # Filled by draw(): public so tests and the host can find the controls.
         self.hit_rects: dict[str, pygame.Rect] = {}
@@ -418,7 +484,10 @@ class KickPanel:
 
     # ------------------------------------------------------------------ state
     def person_visible(self, pid: int) -> bool:
-        """True when the person passes the role filter (and the "selected" filter)."""
+        """True when the person passes the role filter (and the "selected" filter); the ball
+        (:data:`BALL_ID`) is always shown."""
+        if pid == BALL_ID:
+            return True
         person = next((p for p in self.people if p.id == pid), None)
         if person is None:
             return False
@@ -449,14 +518,25 @@ class KickPanel:
             self.selected.add(pid)
             if self.active_person is None or self.active_person not in self.selected:
                 self.active_person = pid
+            if pid == BALL_ID:  # a selected ball is drawn
+                self.layers["ball"] = True
 
     def add_metric(self) -> MetricRequest:
         """Add the pending metric for the active person; raises ValueError when impossible."""
-        if self.active_person is None:
-            raise ValueError(self._t("err_none"))
         kind = self.pending_kind
         if kind not in METRIC_KINDS:
             raise ValueError(f"unknown metric kind: {kind}")
+        if kind in _BALL_KINDS:  # the ball needs no person
+            if not self.has_ball:
+                raise ValueError(self._t("err_ball"))
+            req = MetricRequest(kind, BALL_ID)
+            if all(m.key() != req.key() for m in self.metrics):
+                self.metrics.append(req)
+            return req
+        if self.active_person is None:
+            raise ValueError(self._t("err_none"))
+        if self.active_person == BALL_ID and (kind in _BALL_REFUSED or kind in _POINT_KINDS):
+            raise ValueError(self._t("err_ball_kind"))
         other: int | None = None
         point: str | None = None
         if kind == "distance_person":
@@ -475,15 +555,28 @@ class KickPanel:
             self.metrics.append(req)
         return req
 
+    def _actor(self, pid: int) -> str:
+        """``ID 21`` or the name of the ball."""
+        return self._t("ball_name") if pid == BALL_ID else f"ID {pid}"
+
+    def kind_label(self, kind: str) -> str:
+        """Kind row text; speed kinds show the current unit (``m/s · km/h``, ``m/s``, ``km/h``)."""
+        template = _KIND_LABELS[self.lang].get(kind, kind)
+        if kind in _SPEED_KINDS or "{u}" in template:
+            return template.format(u=speed_unit_title(self.speed_unit))
+        return template
+
     def metric_label(self, req: MetricRequest) -> str:
         """Readable label of a metric in the panel language, e.g. ``Height · R wrist · ID 21``."""
         name = _METRIC_NAMES[self.lang].get(req.kind, req.kind)
+        if req.kind in _BALL_KINDS:
+            return name
         if req.kind == "distance_person" and req.other is not None:
-            return f"{name} ID {req.person} <-> ID {req.other}"
+            return f"{name} {self._actor(req.person)} <-> {self._actor(req.other)}"
         parts = [name]
         if req.point and req.kind in _POINT_KINDS:
             parts.append(_POINT_LABELS[self.lang].get(req.point, req.point))
-        parts.append(f"ID {req.person}")
+        parts.append(self._actor(req.person))
         return " · ".join(parts)
 
     def remove_metric(self, key: str) -> None:
@@ -846,6 +939,14 @@ class KickPanel:
         assert self._scr is not None
         scr = self._scr
         y = self._para(x0, y, w, self._t("hint1"), _TEXT, 4)
+        btn_h = self._lh + 8
+        self._button("load_calib", pygame.Rect(x0, y, w, btn_h), self._t("load_calib"))
+        y += btn_h + 4
+        if self.calib_file:
+            name = self.calib_file.replace("\\", "/").rsplit("/", 1)[-1]
+            y = self._label(x0, y, self._t("calib_loaded", name=name), _GREEN, w)
+            self._button("restore_calib", pygame.Rect(x0, y, w, btn_h), self._t("restore_calib"))
+            y += btn_h + 4
         y = self._label(x0, y + 2, self._t("frames_by_source"), _DIM, w)
         total = max(1, self.n_frames)
         for src in _SOURCES:
@@ -888,6 +989,8 @@ class KickPanel:
         return _ROLE_LABELS[self.lang].get(role, role)
 
     def _person_label(self, p: PanelPerson) -> str:
+        if p.id == BALL_ID:
+            return self._t("ball_row" if p.n else "ball_row_none", n=p.n)
         parts = [f"ID {p.id}", self._role_text(p.role)]
         if p.team:
             parts.append(p.team)
@@ -926,18 +1029,32 @@ class KickPanel:
             disabled=not self.has_ball,
         )
         y += self._lh + 8 + 8
-        shown = [p for p in self.people if self.person_visible(p.id)]
+        # The ball is an actor: a fixed checkbox on the right of the "People" label (never
+        # scrolled away, no extra height), drawn after the list so that, in a very short window,
+        # a person row wins the click.
+        ball = self.people[0] if self.people and self.people[0].id == BALL_ID else None
+        shown = [p for p in self.people if p.id != BALL_ID and self.person_visible(p.id)]
+        n_people = len(self.people) - (1 if ball is not None else 0)
+        half = w // 2
+        label_y = y
         y = self._label(
             x0,
             y,
-            self._t("people", shown=len(shown), total=len(self.people), sel=len(self.selected)),
+            self._t(
+                "people",
+                shown=len(shown),
+                total=n_people,
+                sel=len(self.selected - {BALL_ID}),
+            ),
             _DIM,
-            w,
+            half + 20 if ball is not None else w,
+        )
+        ball_rect = (
+            pygame.Rect(x0 + half + 20, label_y - 2, w - half - 20, self._lh + 6)
+            if ball is not None
+            else None
         )
         area = pygame.Rect(x0, y, w, max(self._lh + 4, self._bottom - y))
-        if not shown:
-            self._label(x0, y, self._t("no_people"), _DIM, w)
-            return
         row = self._lh + 6
 
         def draw_row(i: int, r: pygame.Rect) -> None:
@@ -952,20 +1069,32 @@ class KickPanel:
                 text_color=col,
             )
 
-        self._scroll_list("people", area, row, len(shown), draw_row)
+        if not shown:
+            self._label(x0, y, self._t("no_people"), _DIM, w)
+        else:
+            self._scroll_list("people", area, row, len(shown), draw_row)
+        if ball is not None and ball_rect is not None:
+            self._checkbox(
+                f"person:{BALL_ID}",
+                ball_rect,
+                self._person_label(ball),
+                BALL_ID in self.selected,
+                text_color=_ACCENT_ON if self.active_person == BALL_ID else _TEXT,
+            )
 
     def _page_metrics(self, x0: int, y: int, w: int, metric_text: dict[str, str]) -> None:
         assert self._scr is not None
         scr = self._scr
         sel = sorted(self.selected)
-        y = self._para(x0, y, w, self._t("hint3" if sel else "hint3_none"), _TEXT, 3)
+        ball_kind = self.pending_kind in _BALL_KINDS
+        y = self._para(x0, y, w, self._t("hint3" if sel or ball_kind else "hint3_none"), _TEXT, 3)
         btn_h = self._lh + 8
         # Active person chooser.
         if sel:
             act = self.active_person if self.active_person in self.selected else sel[0]
             person = next((p for p in self.people if p.id == act), None)
-            label = f"{self._t('person')}: ID {act}"
-            if person is not None:
+            label = f"{self._t('person')}: {self._actor(act)}"
+            if person is not None and act != BALL_ID:
                 label += f" · {self._role_text(person.role)}"
         else:
             label = f"{self._t('person')}: {self._t('person_none')}"
@@ -976,12 +1105,30 @@ class KickPanel:
         scr.blit(text, text.get_rect(center=(x0 + w // 2, y + btn_h // 2)))
         y += btn_h + 6
 
+        # Display-only speed unit (stored series stay in m/s).
+        y = self._label(x0, y, self._t("speed_unit"), _DIM, w)
+        unit_h = self._lh + 8
+        # Thirds of the row, in the order of SPEED_UNIT_CYCLE (both | m/s | km/h).
+        third = (w - 8) // 3
+        unit_labels = {"both": "m/s + km/h", "m/s": "m/s", "km/h": "km/h"}
+        for i, unit in enumerate(SPEED_UNIT_CYCLE):
+            bx = x0 + i * (third + 4)
+            bw_u = third if i < len(SPEED_UNIT_CYCLE) - 1 else w - i * (third + 4)
+            self._button(
+                f"speed_unit:{unit}",
+                pygame.Rect(bx, y, bw_u, unit_h),
+                unit_labels[unit],
+                active=self.speed_unit == unit,
+            )
+        y += unit_h + 6
+
         # Bottom block anchored to the panel bottom: "Measure by hand".
         cols = 3
         bw = (w - (cols - 1) * 4) // cols
         n_rows = (len(MANUAL_MODES) + cols - 1) // cols
         grid_h = n_rows * (btn_h + 3)
-        manual_top = self._bottom - grid_h - (self._lh + 4)
+        # the "Measure by hand" label shares its row with the "ball track -> plane" button
+        manual_top = self._bottom - grid_h - (btn_h + 3)
         # Fixed pieces between the list of kinds and the manual block.
         chips_h = 0
         points_text = ""
@@ -1010,14 +1157,13 @@ class KickPanel:
 
         y = self._label(x0, y, self._t("metric"), _DIM, w)
         k_area = pygame.Rect(x0, y, w, k_h)
-        labels = _KIND_LABELS[self.lang]
 
         def draw_kind(i: int, r: pygame.Rect) -> None:
             kind = METRIC_KINDS[i]
             self._radio(
                 f"kind:{kind}",
                 r,
-                labels[kind],
+                self.kind_label(kind),
                 kind == self.pending_kind,
                 clip=self.scroll_areas["kinds"],
             )
@@ -1083,7 +1229,14 @@ class KickPanel:
             self._scroll_list("metrics", m_area, mrow, len(reqs), draw_metric)
 
         # Measure by hand (bottom-anchored).
-        gy = self._label(x0, manual_top, self._t("hand"), _DIM, w)
+        self._label(x0, manual_top + 2, self._t("hand"), _DIM, w // 2 - 4)
+        self._button(
+            "ball_track_plane",
+            pygame.Rect(x0 + w // 2, manual_top - 1, w - w // 2, btn_h),
+            self._t("ball_track_plane"),
+            disabled=not self.has_ball,
+        )
+        gy = manual_top + btn_h + 2
         names = _MANUAL_LABELS[self.lang]
         for i, (key, name) in enumerate(MANUAL_MODES):
             r = pygame.Rect(x0 + (i % cols) * (bw + 4), gy + (i // cols) * (btn_h + 3), bw, btn_h)
@@ -1209,6 +1362,11 @@ class KickPanel:
             self.pending_kind = arg
             self._ensure_kind = True
             return ("consumed",)
+        if kind == "speed_unit":
+            if arg in SPEED_UNIT_CYCLE:
+                self.speed_unit = arg
+                return ("speed_unit",)
+            return ("consumed",)
         if kind == "point":
             self.pending_point = arg
             return ("consumed",)
@@ -1227,6 +1385,12 @@ class KickPanel:
             return ("measure", arg)
         if kind == "ball_to_p0":
             return ("ball_to_p0",)
+        if kind == "ball_track_plane":
+            return ("ball_track_plane",)
+        if kind == "load_calib":
+            return ("load_calib",)
+        if kind == "restore_calib":
+            return ("restore_calib",)
         if kind == "export":
             return ("export", arg)
         if kind == "open":

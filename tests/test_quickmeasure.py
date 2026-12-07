@@ -38,8 +38,10 @@ from vaila.quickmeasure import (
     Ref3dCalibrationDraft,
     draw_calibration_overlay,
     finish_calibration_draft,
+    format_accel,
     format_hover_coords,
     format_result,
+    format_speed,
     main,
     measure_from_points_csv,
     needs_calibration,
@@ -285,6 +287,26 @@ def test_format_result():
     session.add_point(0, 3, 4)
     text = format_result(session.measure("distance"))
     assert text == "Distance: 5.0000 px"
+
+
+def test_format_speed_and_accel_display_units():
+    assert format_speed(10.0, unit="m/s", digits=1) == "10.0 m/s"
+    assert format_speed(10.0, unit="km/h", digits=1) == "36.0 km/h"
+    assert format_accel(1.0, unit="m/s", digits=1) == "1.0 m/s²"
+    assert format_accel(1.0, unit="km/h", digits=1) == "3.6 km/h/s"
+    assert format_speed(float("nan"), unit="km/h") == "—"
+
+
+def test_format_result_speed_unit_kmh():
+    session = _calibrated_session(fps=5.0)
+    session.add_point(0, 100, 100)
+    session.add_point(5, 200, 100)  # 1 m in 1 s → 1 m/s
+    result = session.measure("velocity")
+    assert result["unit"] == "m/s"
+    assert "1.0000 m/s" in format_result(result)
+    assert "3.6000 km/h" in format_result(result, speed_unit="km/h")
+    accel = {"type": "acceleration", "value": 2.0, "unit": "m/s^2"}
+    assert "7.2000 km/h/s" in format_result(accel, speed_unit="km/h")
 
 
 def test_format_hover_coords_pixel_only_without_calibration():
@@ -1754,3 +1776,109 @@ def test_overlay_badges_use_portuguese_names_when_lang_is_pt() -> None:
         "spin",
         "arc",
     }
+
+
+def test_add_track_to_plane_matches_clicking_every_frame():
+    """The ball track put in the line plane equals one click per frame (mode 8)."""
+    session, heading, _length = _plane_session()
+    start = np.array([-20.0, -5.0])
+    track = {}
+    for frame in range(2, 9):
+        s_m = 4.0 + 1.2 * (frame - 2)  # 1.2 m per frame along the line, 2 m high
+        xy = start + s_m * heading
+        track[frame] = _px(frame, (xy[0], xy[1], 2.0))
+    track[20] = (float("nan"), 5.0)  # a hole in the track is ignored
+    counts = session.add_track_to_plane(track)
+    assert counts == {"added": 7, "approximate": 0, "no_plane": 0, "no_camera": 0}
+    series = session.lineplane_series()
+    assert series["frame"].tolist() == list(range(2, 9))
+    assert series["clicked"].all()
+    assert series["z"].to_numpy() == pytest.approx([2.0] * 7, abs=1e-6)
+    assert series["s"].to_numpy() == pytest.approx([4.0 + 1.2 * i for i in range(7)], abs=1e-5)
+    assert series["speed"].iloc[3] == pytest.approx(1.2 * _FPS, rel=1e-4)
+    # one undo step takes the whole track away again
+    session.undo_measure()
+    assert session._plane_point_results() == []
+
+
+def test_add_track_to_plane_filters_and_refuses_without_the_line():
+    with pytest.raises(QuickMeasureError, match="line on the grass"):
+        _camera_session().add_track_to_plane({3: (900.0, 500.0)})
+    session, heading, _length = _plane_session()
+    xy = np.array([-20.0, -5.0]) + 6.0 * heading
+    track = {f: _px(f, (xy[0], xy[1], 1.0)) for f in range(3, 8)}
+    counts = session.add_track_to_plane(track, frames=[4, 5, 99])
+    assert counts["added"] == 2 and counts["no_camera"] == 0
+    assert [r["frames"][0] for r in session._plane_point_results()] == [4, 5]
+    with pytest.raises(QuickMeasureError, match="FPS"):
+        _plane_session_without_fps().add_track_to_plane(track)
+
+
+def _plane_session_without_fps() -> QuickMeasureSession:
+    session = _camera_session(fps=None)
+    session.set_live_mode("8")
+    session.add_live_point(0, *_px(0, (-20.0, -5.0, 0.0)))
+    session.add_live_point(0, *_px(0, (25.0, 10.0, 0.0)))
+    return session
+
+
+def test_add_track_to_plane_skips_approximate_cameras():
+    track = CameraTrack.from_matrices({0: _true_camera(0), 10: _true_camera(10)}, n_frames=20)
+    session = QuickMeasureSession(fps=_FPS)
+    session.set_calibration(QuickMeasureCalibration.from_camera_track(track))
+    session.set_live_mode("8")
+    session.add_live_point(0, *_px(0, (-20.0, -5.0, 0.0)))
+    session.add_live_point(0, *_px(0, (25.0, 10.0, 0.0)))
+    ball = {0: _px(0, (-10.0, -1.0, 1.0)), 5: _px(0, (0.0, 2.0, 1.0)), 10: _px(10, (5.0, 4.0, 1.0))}
+    counts = session.add_track_to_plane(ball)
+    assert counts["added"] == 2 and counts["approximate"] == 1
+
+
+def _write_dlt3d(path, P: np.ndarray, rows: int = 1) -> None:
+    L = (P / P[2, 3]).ravel()[:11]
+    lines = ["frame," + ",".join(f"L{i}" for i in range(1, 12))]
+    lines += [f"{r}," + ",".join(f"{v:.10g}" for v in L) for r in range(rows)]
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+def test_fixed_camera_dlt3d_one_row_is_a_camera_for_every_frame(tmp_path):
+    from vaila.quickmeasure import load_frames_calibration
+
+    path = tmp_path / "fixed.dlt3d"
+    _write_dlt3d(path, _true_camera(0))
+    calib = load_frames_calibration(path, total_frames=30)
+    assert not isinstance(calib, list) and calib.kind == "camera3d"
+    assert calib.real_measures["n_frames"] == 30.0
+    session = QuickMeasureSession(fps=_FPS)
+    session.set_calibration(calib)
+    for frame in (0, 17, 29):  # the same camera in every frame
+        x, y = calib.pixel_to_real_at(frame, *_px(0, (-12.0, 4.0)))
+        assert (x, y) == pytest.approx((-12.0, 4.0), abs=1e-5)
+    session.set_live_mode("7")  # heights work on a fixed camera3d too
+    session.add_live_point(5, *_px(0, (3.0, -2.0, 0.0)))
+    _msg, done = session.add_live_point(5, *_px(0, (3.0, -2.0, 1.8)))
+    assert done is not None and done["value"] == pytest.approx(1.8, abs=0.02)
+
+
+def test_dlt3d_with_other_row_counts_is_still_refused(tmp_path):
+    from vaila.quickmeasure import load_frames_calibration
+
+    path = tmp_path / "some.dlt3d"
+    _write_dlt3d(path, _true_camera(0), rows=5)
+    with pytest.raises(QuickMeasureError, match="one row"):
+        load_frames_calibration(path, total_frames=30)
+    bad = tmp_path / "nan.dlt3d"
+    bad.write_text(
+        "frame," + ",".join(f"L{i}" for i in range(1, 12)) + "\n0," + ",".join(["nan"] * 11) + "\n"
+    )
+    with pytest.raises(QuickMeasureError, match="finite"):
+        load_frames_calibration(bad, total_frames=30)
+
+
+def test_dlt2d_one_row_loads_as_a_fixed_calibration(tmp_path):
+    from vaila.quickmeasure import load_frames_calibration
+
+    path = tmp_path / "fixed.dlt2d"
+    path.write_text("frame,L1,L2,L3,L4,L5,L6,L7,L8\n0,0.1,0,0,0,0.1,0,0,0\n", encoding="utf-8")
+    loaded = load_frames_calibration(path, total_frames=30)
+    assert isinstance(loaded, list) and len(loaded) == 1 and loaded[0].kind == "dlt2d"

@@ -6,7 +6,7 @@ Pixel Coordinate Tool - help content (getpixelvideo_help.py)
 Authors: Prof. Dr. Paulo R. P. Santiago and Rafael L. M. Monteiro
 https://github.com/vaila-multimodaltoolbox/vaila
 Date: 14 November 2026
-Update: 24 November 2026
+Update: 07 December 2026
 Version: 0.4.19
 Python Version: 3.12.16
 
@@ -177,6 +177,18 @@ _ENTRIES: tuple[HelpEntry, ...] = (
         "Digita a taxa de quadros do vídeo (Hz). Usada em tempo, velocidade e aceleração.",
         keys=("I",),
         button="FPS … Hz",
+    ),
+    _E(
+        "player",
+        "Speed unit: m/s and km/h together, then m/s only, then km/h only, one step per click "
+        "(next to FPS). Every speed shown (measure badges, Kick metrics, the mode 8 line) "
+        "follows it, and so does the Kick panel step 3. Start in one with --speed-unit. "
+        "Saved files stay in m/s.",
+        "Unidade da velocidade: m/s e km/h juntas, depois só m/s, depois só km/h, um passo por "
+        "clique (ao lado do FPS). Toda velocidade mostrada (selos das medidas, métricas do "
+        "Kick, a linha do modo 8) acompanha, e o passo 3 do painel Kick também. Comece numa "
+        "delas com --speed-unit. Os arquivos salvos ficam em m/s.",
+        button="Spd",
     ),
     # --- edit -----------------------------------------------------------------------
     _E(
@@ -1276,6 +1288,11 @@ TOOLBAR_HINTS: dict[str, tuple[tuple[str, ...], str, str]] = {
     ),
     "measure_clear": (("Backspace",), "Erase the measures drawn", "Apaga as medidas desenhadas"),
     "fps": (("I",), "Type the video frame rate (Hz)", "Digita a taxa de quadros do vídeo (Hz)"),
+    "speed_unit": (
+        (),
+        "Speed unit: m/s and km/h, m/s, km/h",
+        "Unidade da velocidade: m/s e km/h, m/s, km/h",
+    ),
     "guide": (("G",), "Template drawing over the video", "Desenho do template sobre o vídeo"),
     "guide_toggle": (("G",), "Guide on / off", "Guide ligado / desligado"),
     "help": (("H",), "Keys and buttons, step by step", "Teclas e botões, passo a passo"),
