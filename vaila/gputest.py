@@ -7,8 +7,8 @@ Author: Paulo Roberto Pereira Santiago
 Email: paulosantiago@usp.br
 GitHub: https://github.com/vaila-multimodaltoolbox/vaila
 Creation Date: 07 October 2024
-Update Date: 17 September 2026
-Version: 0.4.4
+Update Date: 06 December 2026
+Version: 0.4.19
 
 Description:
 ------------
@@ -176,6 +176,28 @@ def check_pytorch_and_cuda() -> DiagnosticResult:
             torch.cuda.empty_cache()
             status = "OK"
             summary = f"CUDA Active: {torch.cuda.get_device_name(0)}"
+
+            # torchvision ships its own CUDA kernels (used by YOLO/Ultralytics NMS). A wheel
+            # built without this GPU's architecture (e.g. cu129 has no sm_120 for RTX 50xx)
+            # passes the matmul above but fails here with "no kernel image is available".
+            try:
+                from torchvision.ops import nms
+
+                boxes = torch.tensor([[0, 0, 10, 10], [1, 1, 11, 11]], dtype=torch.float32)
+                scores = torch.tensor([0.9, 0.8])
+                nms(boxes.cuda(), scores.cuda(), 0.5)
+                torch.cuda.synchronize()
+                details.append("torchvision CUDA NMS Test: [OK]")
+            except ImportError:
+                details.append("torchvision CUDA NMS Test: [SKIP] torchvision not installed")
+            except Exception as nms_exc:
+                status = "FAIL"
+                summary = f"torchvision has no CUDA kernels for this GPU: {nms_exc}"
+                details.append(f"torchvision CUDA NMS Test: [FAIL] {nms_exc}")
+                details.append(
+                    "Fix: use the CUDA 13.0 wheels (driver >= 580): "
+                    "uv sync --no-group cpu --group cuda"
+                )
         except Exception as exc:
             status = "FAIL"
             summary = f"CUDA Error during computation: {exc}"

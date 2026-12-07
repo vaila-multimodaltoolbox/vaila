@@ -13,7 +13,7 @@
 
       cpu   -> torch pair from https://download.pytorch.org/whl/cpu
                (on macOS: the PyPI wheel, i.e. the Metal/MPS build)
-      cuda  -> torch pair from https://download.pytorch.org/whl/cu129,
+      cuda  -> torch pair from https://download.pytorch.org/whl/cu130 (driver >= 580; has Blackwell sm_120),
                plus tensorrt + nvidia-ml-py
 
     Linux / macOS / WSL / Git Bash: use bin/setup_pyproject.sh instead.
@@ -61,7 +61,7 @@
 
 [CmdletBinding()]
 param(
-    [ValidateSet('auto','cpu','cuda','gpu','linux-cuda','win-cuda','macos')]
+    [ValidateSet('auto','cpu','cuda','cuda129','gpu','linux-cuda','win-cuda','macos')]
     [string]$Target = 'auto',
     [string]$Extras = '',
     [switch]$Full,
@@ -81,7 +81,7 @@ param(
 $ErrorActionPreference = 'Stop'
 
 # A bare `uv run` re-resolves the project with the default dependency groups
-# (dev + cpu), which on a CUDA machine silently replaces the cu129 wheels with
+# (dev + cpu), which on a CUDA machine silently replaces the CUDA wheels with
 # the CPU ones. Use the environment exactly as the installer left it.
 If (-not $env:UV_NO_SYNC) { $env:UV_NO_SYNC = "1" }
 
@@ -128,6 +128,12 @@ $Arch    = Get-Arch
 $GpuInfo = Get-NvidiaInfo
 $HasNvidia = [bool]$GpuInfo
 
+# CUDA wheel group: `cuda` (cu130, driver >= 580) or `cuda129` (legacy drivers).
+$CudaGroup = 'cuda'
+if ($HasNvidia -and $GpuInfo -match ',\s*(\d+)\.') {
+    if ([int]$Matches[1] -lt 580) { $CudaGroup = 'cuda129' }
+}
+
 # ---------- auto target ----------
 function Resolve-Target($t) {
     if ($t -ne 'auto') { return $t }
@@ -153,7 +159,12 @@ function Normalize-Target($t) {
     }
 }
 
+if ($Target -eq 'cuda129') { $Target = 'cuda'; $CudaGroup = 'cuda129' }
 $Target = Normalize-Target (Resolve-Target $Target)
+if ($Target -eq 'cuda' -and $CudaGroup -eq 'cuda129') {
+    Write-Warning 'NVIDIA driver < 580 (or -Target cuda129): using legacy cu129 wheels (group cuda129).'
+    Write-Warning 'RTX 50xx (Blackwell) needs driver >= 580 + cu130; update the driver for YOLO/NMS on GPU.'
+}
 if ($Target -eq 'cuda' -and $OsKind -eq 'macos') {
     throw "target 'cuda' is not available on macOS (no CUDA wheels); use -Target cpu."
 }
@@ -207,7 +218,7 @@ function Confirm-Default($msg, [bool]$default) {
 
 if (-not $NonInteractive -and -not $Yes) {
     if (-not (Confirm-Default "Use target '$Target'?" $true)) {
-        Write-Host 'Available targets: cpu (CPU wheels / macOS Metal), cuda (NVIDIA CUDA 12.9)'
+        Write-Host 'Available targets: cpu (CPU wheels / macOS Metal), cuda (NVIDIA CUDA 13.0), cuda129 (legacy drivers < 580)'
         $new = Read-Host 'Pick target'
         if ($new) {
             $Target = Normalize-Target $new
@@ -272,7 +283,7 @@ if (-not $NoSync) {
     # `cpu` is a default group in pyproject.toml, so the CUDA build must both
     # drop it and request `cuda` (the two groups are declared as conflicting).
     $argList = @('sync')
-    if ($Target -eq 'cuda') { $argList += @('--no-group', 'cpu', '--group', 'cuda') }
+    if ($Target -eq 'cuda') { $argList += @('--no-group', 'cpu', '--group', $CudaGroup) }
     foreach ($e in $ExtrasList) { $argList += @('--extra', $e) }
     Write-Host "Running: uv $($argList -join ' ')" -ForegroundColor Cyan
     & uv @argList
@@ -312,7 +323,7 @@ if (-not $NoSync) {
     Write-Host "Skipping 'uv sync' (-NoSync)" -ForegroundColor Cyan
     Write-Host ''
     Write-Host 'Next, run manually:'
-    $groupHint = if ($Target -eq 'cuda') { '--no-group cpu --group cuda ' } else { '' }
+    $groupHint = if ($Target -eq 'cuda') { "--no-group cpu --group $CudaGroup " } else { '' }
     if ($ExtrasList.Count -gt 0) {
         $tail = ($ExtrasList | ForEach-Object { "--extra $_" }) -join ' '
         Write-Host "  uv sync $groupHint$tail"

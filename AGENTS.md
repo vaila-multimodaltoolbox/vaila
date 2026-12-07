@@ -13,13 +13,15 @@ Guidance for **AI Agents** (Antigravity, Cursor, Claude Code, Windsurf, etc.) an
 Repo ships **one portable `pyproject.toml` + one `uv.lock` for every machine and OS**. The PyTorch backend is a **uv dependency group**, never a file swap:
 
 - `cpu` (default group) — torch trio from `download.pytorch.org/whl/cpu`; on macOS the PyPI wheel, i.e. the **Metal/MPS** build.
-- `cuda` — torch trio from `download.pytorch.org/whl/cu128`, plus `tensorrt` + `nvidia-ml-py`.
+- `cuda` — torch trio from `download.pytorch.org/whl/cu130` (driver ≥ 580; has Blackwell sm_120), plus `tensorrt` + `nvidia-ml-py`.
+- `cuda129` — legacy fallback from `download.pytorch.org/whl/cu129` for drivers &lt; 580 (torchvision lacks sm_120 → YOLO/NMS fails on RTX 50xx).
 
-The two groups are declared conflicting (`[tool.uv].conflicts`), so `uv.lock` carries **both** resolutions and a CUDA workstation commits the **same bytes** as a CPU laptop. Optional extras stay `dev`, `upscaler`, `sam`, **`fifa`**, `sapiens`.
+The three groups are declared conflicting (`[tool.uv].conflicts`), so `uv.lock` carries **all** resolutions and a CUDA workstation commits the **same bytes** as a CPU laptop. Optional extras stay `dev`, `upscaler`, `sam`, **`fifa`**, `sapiens`.
 
 ```bash
 uv sync                                  # CPU / macOS Metal (default groups: dev + cpu)
-uv sync --no-group cpu --group cuda      # NVIDIA CUDA 12.8 + TensorRT
+uv sync --no-group cpu --group cuda      # NVIDIA CUDA 13.0 + TensorRT (driver >= 580)
+uv sync --no-group cpu --group cuda129   # NVIDIA legacy CUDA 12.9 (driver < 580)
 ```
 
 **Recommended, any dev (Linux / macOS / WSL / Windows):** unified interactive bootstrap. Auto-detects OS + NVIDIA, picks the group + extras, runs `uv sync`:
@@ -37,27 +39,32 @@ pwsh bin/setup_pyproject.ps1 -Target cuda -Full -Yes      # all AI extras
 pwsh bin/setup_pyproject.ps1 -Target cuda -Full -Upgrade -Yes  # update lock and keep CUDA/extras
 ```
 
-Flags: `--target=auto|cpu|cuda`, `--full`, `--extras=a,b,c`, `--non-interactive`, `--yes`, `--lock`, `--upgrade`, `--no-sync`, `--help` (legacy `linux-cuda`/`win-cuda`/`macos` targets still accepted). Normal setup leaves tracked files unchanged; `--upgrade` intentionally updates the shared `uv.lock` before syncing.
+Flags: `--target=auto|cpu|cuda|cuda129`, `--full`, `--extras=a,b,c`, `--non-interactive`, `--yes`, `--lock`, `--upgrade`, `--no-sync`, `--help` (legacy `linux-cuda`/`win-cuda`/`macos` targets still accepted). Normal setup leaves tracked files unchanged; `--upgrade` intentionally updates the shared `uv.lock` before syncing. With NVIDIA present, `auto`/`cuda` picks `cuda` (cu130) when the driver is ≥ 580, else legacy `cuda129`.
 
 | Platform | Command (from repo root) |
 |----------|--------------------------|
-| Linux/Windows + NVIDIA | `uv sync --no-group cpu --group cuda` |
+| Linux/Windows + NVIDIA (driver ≥ 580) | `uv sync --no-group cpu --group cuda` |
+| Linux/Windows + NVIDIA (driver &lt; 580) | `uv sync --no-group cpu --group cuda129` |
 | CPU laptop | `uv sync` |
 | macOS (Metal/MPS) | `uv sync` |
 
 > **CUDA protection (automatic).** A bare `uv run` or `uv sync --upgrade` selects
-> the default groups (`dev` + `cpu`) and replaces cu128 wheels with CPU ones. Three
+> the default groups (`dev` + `cpu`) and replaces CUDA wheels with CPU ones. Three
 > layers now prevent this:
 > 1. `bin/setup_pyproject.sh --target=cuda` **persists** `export UV_NO_SYNC=1`
 >    in the user's shell RC (`.bashrc`/`.zshrc`), so every future shell session
 >    is protected.
 > 2. `vaila.py` has a **startup guard** (`_ensure_cuda_torch()`) that detects
 >    CPU-only torch on an NVIDIA machine and auto-runs
->    `uv sync --no-group cpu --group cuda` + re-launches.
+>    `uv sync --no-group cpu --group cuda` (or `cuda129` when driver &lt; 580 /
+>    `VAILA_CUDA_GROUP` is set) + re-launches. Existing `+cu129`/`+cu130` builds
+>    are left alone (upgrade is opt-in).
 > 3. `bin/run_vaila.sh` always passes `--no-sync`.
 >
 > If you still hit the issue (e.g. fresh machine), run:
 > `bash bin/setup_pyproject.sh --target=cuda --yes`
+> To stay on the previous CUDA 12.9 wheels: `--target=cuda129` or
+> `uv sync --no-group cpu --group cuda129`.
 
 **Recommended multi-machine sync (avoiding Git conflicts across Linux / macOS / Windows):**
 Whenever switching between workstations, use the automated sync runner to pull changes and auto-adapt the local environment without merge conflicts:
@@ -86,7 +93,8 @@ uv run vaila.py
 # Install dependencies (after choosing the right pyproject.toml as above)
 uv sync                          # CPU wheels / macOS Metal (default groups)
 uv sync --extra sam              # optional SAM 3 deps (HF gated weights; CUDA at runtime)
-uv sync --no-group cpu --group cuda              # NVIDIA CUDA 12.8 + TensorRT
+uv sync --no-group cpu --group cuda              # NVIDIA CUDA 13.0 + TensorRT (driver >= 580)
+uv sync --no-group cpu --group cuda129           # NVIDIA legacy CUDA 12.9 (driver < 580)
 uv sync --no-group cpu --group cuda --extra sam  # CUDA + SAM
 uv sync --extra fifa             # FIFA skeletal pipeline (SAM 3D Body + Lightning; add the cuda group for CUDA)
 
@@ -200,7 +208,8 @@ There is **no per-platform template file**. A single `pyproject.toml` + `uv.lock
 
 | Hardware | Command |
 |----------|---------|
-| Windows/Linux + NVIDIA (CUDA 12.8 + TensorRT) | `uv sync --no-group cpu --group cuda` |
+| Windows/Linux + NVIDIA (driver ≥ 580 → CUDA 13.0) | `uv sync --no-group cpu --group cuda` |
+| Windows/Linux + NVIDIA (driver &lt; 580 → CUDA 12.9 legacy) | `uv sync --no-group cpu --group cuda129` |
 | macOS Apple Silicon (Metal/MPS) | `uv sync` |
 | CPU-only | `uv sync` |
 

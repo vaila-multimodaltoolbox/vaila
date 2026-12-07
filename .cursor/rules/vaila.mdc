@@ -31,7 +31,8 @@ The project uses the full Astral Rust-based stack. **Never use** bare `pip`, `bl
 ```bash
 uv run vaila.py                  # run the app
 uv sync                          # default groups (dev + cpu): CPU wheels / macOS Metal
-uv sync --no-group cpu --group cuda              # CUDA 12.8 wheels + tensorrt + nvidia-ml-py
+uv sync --no-group cpu --group cuda              # CUDA 13.0 wheels (driver >= 580) + tensorrt + nvidia-ml-py
+uv sync --no-group cpu --group cuda129           # CUDA 12.9 legacy (driver < 580)
 uv sync --extra sam              # optional SAM 3; CUDA required at runtime
 uv sync --extra fifa             # FIFA Skeletal Tracking Light stack
 uv sync --frozen                 # CI mode: strict lock
@@ -292,15 +293,16 @@ One `pyproject.toml` + one `uv.lock` for every platform:
 
 | Platform | `uv sync` command | Wheels |
 |----------|-------------------|--------|
-| Linux/Windows + NVIDIA | `uv sync --no-group cpu --group cuda` | `whl/cu128` + tensorrt, nvidia-ml-py |
+| Linux/Windows + NVIDIA (driver ≥ 580) | `uv sync --no-group cpu --group cuda` | `whl/cu130` + tensorrt, nvidia-ml-py |
+| Linux/Windows + NVIDIA (driver &lt; 580) | `uv sync --no-group cpu --group cuda129` | `whl/cu129` legacy |
 | CPU-only | `uv sync` | `whl/cpu` |
 | macOS Apple Silicon | `uv sync` | PyPI wheel (Metal/MPS) |
 
 > **On a CUDA machine, never run a bare `uv run`.** It auto-syncs with the default
-> groups (`dev` + `cpu`) and silently replaces the cu128 wheels with the CPU ones
+> groups (`dev` + `cpu`) and silently replaces the CUDA wheels with the CPU ones
 > (`torch.cuda.is_available()` becomes `False`). Use `uv run --no-sync ...`,
 > `export UV_NO_SYNC=1`, or `bash bin/run_vaila.sh`. Explicit `uv sync --no-group cpu
-> --group cuda` is unaffected; the installers and `bin/setup_*` scripts already export
+> --group cuda` (or `cuda129`) is unaffected; the installers and `bin/setup_*` scripts already export
 > `UV_NO_SYNC=1` after their sync.
 
 `[dependency-groups]` defines `cpu` + `cuda`, `[tool.uv].conflicts` declares them
