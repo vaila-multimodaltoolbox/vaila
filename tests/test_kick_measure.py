@@ -12,6 +12,7 @@ from __future__ import annotations
 import dataclasses
 import json
 import math
+import os
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -663,9 +664,81 @@ def test_ground_and_ball_series_sources(scene_run):
     assert np.isfinite(g6[:5]).all() and np.isnan(g6[5:]).all()
     assert np.isnan(km.person_ground_series(scene_run, 99)).all()
     ball = km.ball_ground_series(scene_run)
-    assert np.isnan(ball[:5]).all() and np.allclose(ball[5:], BALL_XY)
+    # frames 0-4 have no ball_3d row: the pixel track on the grass plane fills them (never NaN)
+    assert np.isfinite(ball).all() and np.allclose(ball[5:], BALL_XY)
+    xy, src = km.ball_field_track(scene_run)
+    assert list(src[:5]) == ["projected_uv"] * 5 and set(src[5:]) == {"ball_3d"}
+    assert km.ball_ground_source(scene_run)[1] == "ball_3d+projected_uv"
+    hand_run = dataclasses.replace(scene_run, ball_hand=(7,))  # a frame moved by hand wins
+    assert km.ball_field_track(hand_run)[1][7] == "hand"
+    assert km.ball_field_track(scene_run)[1][7] == "ball_3d"
     (scene_run.threed / "ball_3d.csv").unlink()
-    assert np.isnan(km.ball_ground_series(scene_run)).all()
+    # no ball_3d.csv: the pixel track is cut with the plane of the ball on the grass
+    series, source = km.ball_ground_source(scene_run)
+    assert source == ("projected_uv" if scene_run.ball_uv else "")
+    assert np.array_equal(series, km.ball_ground_series(scene_run), equal_nan=True)
+    no_track = dataclasses.replace(scene_run, ball_uv={})
+    assert np.isnan(km.ball_ground_series(no_track)).all()
+    assert km.ball_ground_source(no_track)[1] == ""
+
+
+def test_ball_projected_series_inverts_the_camera(scene_run):
+    """A ball at known pitch points, seen by the camera, comes back to those points."""
+    z = km.BALL_RADIUS_M
+    pts = {f: np.array([-5.0 + 1.5 * f, 2.0 + 0.2 * f, z]) for f in range(6, 12)}
+    uv = {f: tuple(scene_run.cameras.project(f, X[None])[0]) for f, X in pts.items()}
+    run = dataclasses.replace(scene_run, ball_uv=uv)
+    got = km.ball_projected_series(run)
+    for f, X in pts.items():
+        assert got[f] == pytest.approx(X[:2], abs=1e-3)
+    assert np.isnan(got[:6]).all()
+
+
+def test_ball_speed_metric(scene_run):
+    z = km.BALL_RADIUS_M
+    v = 12.0  # m/s along x
+    dt = 1.0 / scene_run.fps
+    uv = {}
+    for f in range(6, 20):
+        X = np.array([-5.0 + v * dt * (f - 6), 3.0, z])
+        uv[f] = tuple(scene_run.cameras.project(f, X[None])[0])
+    (scene_run.threed / "ball_3d.csv").unlink()
+    run = dataclasses.replace(scene_run, ball_uv=uv)
+    m = km.metric_series(run, "ball_speed", 123)  # the person id is ignored
+    assert m.person == km.BALL_ID and m.unit == "m/s" and m.source == "projected_uv"
+    assert m.at(12) == pytest.approx(v, rel=0.02)
+    with pytest.raises(ValueError, match="no ball"):
+        km.metric_series(dataclasses.replace(run, ball_uv={}), "ball_speed", 0)
+
+
+def test_resolve_threed_dir(tmp_path):
+    run = tmp_path / "kick_analysis_x"
+    run.mkdir()
+    video = tmp_path / "main.mp4"
+    nominal = run / "main_3d_20261206_213326"
+    assert km.resolve_threed_dir(run, video, "main", nominal) == nominal  # nothing to find
+    old = tmp_path / "main_3d_20261206_203812"
+    new = tmp_path / "main_3d_20261206_212828"
+    empty = tmp_path / "main_3d_20261206_999999"
+    for d in (old, new, empty):
+        d.mkdir()
+    (old / "ball_3d.csv").write_text("frame\n")
+    (new / "poses_3d_on_field.csv").write_text("frame\n")
+    os.utime(old, (1, 1))
+    os.utime(new, (2, 2))
+    assert km.resolve_threed_dir(run, video, "main", nominal) == new  # newest with 3D data
+    nominal.mkdir()
+    assert km.resolve_threed_dir(run, video, "main", nominal) == nominal  # the run's own wins
+
+
+def test_export_scene_without_3d_leaves_no_empty_folder(scene_run, tmp_path):
+    (scene_run.threed / "poses_3d_on_field.csv").unlink()
+    run = dataclasses.replace(scene_run, ball_uv={})
+    (scene_run.threed / "ball_3d.csv").unlink()
+    out = tmp_path / "processed_kickmeasure_x"
+    with pytest.raises(ValueError, match="no 3D stage"):
+        km.export_scene(run, out, [3])
+    assert not out.exists()
 
 
 def test_body_point_series(scene_run):
@@ -695,7 +768,7 @@ def test_metric_speed_of_a_foot_at_five_metres_per_second(scene_run):
 
 def test_metric_distances_height_jump_and_point_speed(scene_run):
     d = km.metric_series(scene_run, "distance_ball", 3)
-    assert math.isnan(d.at(3)) and d.at(6) == pytest.approx(BALL_XY[0] - _x3(6))  # ball on pitch
+    assert math.isfinite(d.at(3)) and d.at(6) == pytest.approx(BALL_XY[0] - _x3(6))  # ball on pitch
     assert d.unit == "m"
     d5 = km.metric_series(scene_run, "distance_ball", 5)
     assert d5.at(10) == pytest.approx(math.hypot(30.0, 5.0))
@@ -711,7 +784,7 @@ def test_metric_distances_height_jump_and_point_speed(scene_run):
     assert np.allclose(ks.values, SPEED, atol=1e-6) and ks.unit == "m/s"
     assert ks.point == "right_ankle"
     assert set(km.METRIC_KINDS) == {"speed", "distance_ball", "distance_person", "height_kpt",
-                                    "jump", "kpt_speed"}  # fmt: skip
+                                    "jump", "kpt_speed", "ball_speed", "position"}  # fmt: skip
     assert {"pelvis", "head", "neck", "left_wrist", "right_wrist", "left_ankle",
             "right_ankle"} == set(km.BODY_POINTS)  # fmt: skip
 
@@ -736,8 +809,11 @@ def test_metric_series_errors_are_readable(scene_run):
     with pytest.raises(ValueError, match="needs a body point"):
         km.metric_series(scene_run, "height_kpt", 3, point=None)
     (scene_run.threed / "ball_3d.csv").unlink()
+    # no ball_3d.csv: the pixel track stands in for it; with no track either there is no ball
+    km.metric_series(scene_run, "distance_ball", 3)
+    no_track = dataclasses.replace(scene_run, ball_uv={})
     with pytest.raises(ValueError, match="no ball"):
-        km.metric_series(scene_run, "distance_ball", 3)
+        km.metric_series(no_track, "distance_ball", 3)
     (scene_run.threed / "poses_3d_on_field.csv").unlink()
     with pytest.raises(ValueError, match="no 3D pose"):
         km.metric_series(scene_run, "height_kpt", 3, point="head")
@@ -780,7 +856,7 @@ def test_export_scene_files(scene_run, tmp_path):
     assert pts[0, i, 10] == pytest.approx(_x3(10), abs=1e-3)
     assert pts[2, i, 15] == pytest.approx(1.3, abs=1e-3)
     ball = labels.index("BALL")
-    assert np.isnan(pts[0, ball, 2]) and pts[0, ball, 7] == pytest.approx(BALL_XY[0], abs=1e-3)
+    assert np.isfinite(pts[0, ball, 2]) and pts[0, ball, 7] == pytest.approx(BALL_XY[0], abs=1e-3)
     c = labels.index("FKP_center_field")
     assert np.allclose(pts[:3, c, 3], 0.0, atol=1e-6)  # the pitch template is static
 
@@ -794,7 +870,11 @@ def test_export_scene_files(scene_run, tmp_path):
         text = bvh.read_text(encoding="utf-8")
         assert f"Frames: {N_FRAMES}" in text and "ROOT nose" in text and "MOTION" in text
     bj = json.loads(files["ball_json"].read_text(encoding="utf-8"))
-    assert bj["n_frames"] == N_FRAMES and bj["xyz"][0] is None and bj["xyz"][6] == [20.0, 0.0, 0.11]
+    assert (
+        bj["n_frames"] == N_FRAMES
+        and bj["xyz"][0] is not None
+        and bj["xyz"][6] == [20.0, 0.0, 0.11]
+    )
     pj = json.loads(files["pitch_json"].read_text(encoding="utf-8"))
     assert len(pj["segments"]) == 97
 
@@ -848,8 +928,14 @@ def test_export_scene_options_and_ball_override(scene_run, tmp_path):
     assert pts[2, labels.index("BALL"), 3] == pytest.approx(3.5, abs=1e-3)
     # nothing to write: a person without 3D pose and no ball at all
     (scene_run.threed / "ball_3d.csv").unlink()
+    no_track = dataclasses.replace(scene_run, ball_uv={})
     with pytest.raises(ValueError, match="nothing to export"):
-        km.export_scene(scene_run, tmp_path / "none", [4])
+        km.export_scene(no_track, tmp_path / "none", [4])
+    assert not (tmp_path / "none").exists()
+    # no ball_3d.csv but a pixel track: the ball goes into the scene, on the grass plane
+    files = km.export_scene(scene_run, tmp_path / "proj", [4], blender=True)
+    bj = json.loads(files["ball_json"].read_text(encoding="utf-8"))
+    assert any(p is not None and p[2] == pytest.approx(km.BALL_RADIUS_M) for p in bj["xyz"])
 
 
 def test_find_mkvis3d_env_and_argv(tmp_path, monkeypatch):
@@ -978,3 +1064,43 @@ def test_box_foot_skips_approximate_cameras_and_smooths_wider(scene_run):
     w5 = km.speed_series(noisy, FPS, 5)
     w9 = km.speed_series(noisy, FPS, 9)
     assert np.nanmax(w9) < np.nanmax(w5)
+
+
+# --- the ball as an actor, always available -------------------------------------------------------
+def test_ball_position_speed_and_distance_exist_on_every_frame(scene_run):
+    pos = km.metric_series(scene_run, "position", km.BALL_ID)
+    assert pos.values_y is not None and pos.label == "position ball" and pos.unit == "m"
+    assert np.isfinite(pos.values).all() and np.isfinite(pos.values_y).all()  # no gaps
+    assert pos.at(10) == pytest.approx(BALL_XY[0]) and pos.values_y[10] == pytest.approx(BALL_XY[1])
+    assert pos.source == "ball_3d+projected_uv"
+    speed = km.metric_series(scene_run, "speed", km.BALL_ID)
+    assert speed.label == "ball speed (ground)" and np.isfinite(speed.values).all()
+    person_pos = km.metric_series(scene_run, "position", 3)
+    assert person_pos.values_y is not None and person_pos.at(7) == pytest.approx(_x3(7))
+    d = km.metric_series(scene_run, "distance_person", 3, other=km.BALL_ID)
+    assert d.label == "distance P3-ball" and d.at(6) == pytest.approx(BALL_XY[0] - _x3(6))
+    for kind in ("height_kpt", "jump", "kpt_speed"):
+        with pytest.raises(ValueError, match="does not apply to the ball"):
+            km.metric_series(scene_run, kind, km.BALL_ID, point="head")
+
+
+def test_a_ball_moved_by_hand_wins_over_ball_3d(scene_run):
+    base = km.metric_series(scene_run, "position", km.BALL_ID)
+    u, v = scene_run.ball_uv[12]
+    moved = dataclasses.replace(
+        scene_run, ball_uv={**scene_run.ball_uv, 12: (u + 60.0, v)}, ball_hand=(12,)
+    )
+    pos = km.metric_series(moved, "position", km.BALL_ID)
+    assert pos.at(11) == pytest.approx(base.at(11)) and pos.at(12) != pytest.approx(base.at(12))
+    assert "hand" in pos.source
+
+
+def test_export_writes_x_and_y_columns_of_a_position_metric(scene_run, tmp_path):
+    metrics = [SimpleNamespace(kind="position", person=km.BALL_ID, other=None, point=None)]
+    files = km.export_scene(scene_run, tmp_path / "scene", [3], metrics=metrics)
+    table = pd.read_csv(files["metrics_csv"])
+    assert "position ball x (m)" in table.columns and "position ball y (m)" in table.columns
+    assert table["position ball x (m)"].iloc[10] == pytest.approx(BALL_XY[0], abs=1e-3)
+    assert table["position ball x (m)"].notna().all()
+    spec = km._parse_metric_spec("position:-1")
+    assert spec == ("position", -1, None, None)

@@ -7,7 +7,7 @@
 | **Category** | Processing |
 | **File** | `vaila/quickmeasure.py` |
 | **Version** | 0.4.19 |
-| **Updated** | 24 November 2026 |
+| **Updated** | 07 December 2026 |
 | **Author** | Paulo Santiago |
 | **GUI** | Yes (embedded in `getpixelvideo.py`) |
 | **CLI** | Yes (`python -m vaila.quickmeasure --points-csv ...`) |
@@ -70,8 +70,8 @@ Digit keys after MEASURE is on:
 | `1` | Distance (2 clicks) |
 | `2` | Area (≥3 clicks, `Enter` closes polygon) |
 | `3` | Angle (3 or 4 points) |
-| `4` | Velocity (2 frames, needs FPS) |
-| `5` | Acceleration (3 frames, needs FPS) |
+| `4` | Velocity (2 frames, needs FPS; on-screen unit `m/s + km/h` (default, `11.2 m/s (40.3 km/h)`), `m/s` or `km/h`, chosen with the *Spd* toolbar button or the Kick panel) |
+| `5` | Acceleration (3 frames, needs FPS; display follows the same speed unit) |
 | `6` | Level / tape (origin → H+V green crosshair; 2nd click snaps to nearer image axis) |
 | `7`–`0` | Reserved |
 
@@ -171,6 +171,9 @@ SAM 3 outputs: `work/<stem>/sam3dinov3/processed_sam3dinov3_*/<stem>/<stem>_fram
 - `<stem>_frames.dlt3d` becomes one `camera3d` calibration: every click uses the camera of its
   own frame, so modes 1-8 give metres on the pitch in any frame.
 - `<stem>_frames.dlt2d` becomes one DLT2D calibration per frame.
+- A `.dlt3d` with **one row** (a fixed camera, 11 parameters) becomes one `camera3d` calibration with the same camera in every frame; a `.dlt2d` with one row is one fixed DLT2D. Any other row count that is not one row per video frame is refused.
+
+`QuickMeasureSession.add_track_to_plane(track)` puts a pixel track (the ball) into the line plane of mode `8` without a click per frame (needs the line, FPS and a `camera3d`; `approximate` frames are skipped); `lineplane_series()` then gives s, z, speed and acceleration.
 
 The FreeKiki detect run also writes `<stem>.dlt3d` / `<stem>.dlt2d` (in
 `work/<stem>/freekiki_predict_*/`), but those are **sparse**: one row per frame, with numbers

@@ -157,7 +157,7 @@
         <div class="version-info">
             <strong>Versão:</strong> 0.4.19<br>
             <strong>Data:</strong> 28 de Maio de 2026<br>
-            <strong>Atualizado:</strong> 04 de Dezembro de 2026<br>
+            <strong>Atualizado:</strong> 07 de Dezembro de 2026<br>
             <strong>Autores:</strong> Prof. Dr. Paulo R. P. Santiago, Rafael L. M. Monteiro<br>
             <strong>Projeto:</strong> <i>vailá</i> - Multimodal Toolbox<br>
             <strong>Novo na 0.5.0:</strong> <strong>F9</strong> exporta dataset YOLO-pose a partir dos marcadores
@@ -776,7 +776,7 @@ uv run --no-sync vaila/freekiki.py kick-measure PASTA [--camera reference|other]
             <ol>
                 <li><strong>Calib</strong>: quadros por fonte de calibração, a fonte deste quadro, <strong>Linhas do campo</strong> ligado/desligado.</li>
                 <li><strong>Camad.</strong>: <strong>Caixas</strong>, <strong>Pose 2D</strong>, <strong>Bola</strong>, <strong>Rótulos</strong>; filtros por papel (todos / batedor / goleiro / time A / time B / árbitro / marcados); a lista de pessoas com caixas de seleção (um clique num jogador no vídeo o seleciona). <strong>Bola &rarr; marcador p0 (editar / AI Track)</strong> põe a trilha da bola no p0 só quando você aperta.</li>
-                <li><strong>Métr.</strong>: escolha uma pessoa e uma métrica (velocidade no campo, distância até a bola ou até outra pessoa, altura de um ponto do corpo, altura do salto, velocidade de um ponto do corpo), <strong>+ Adicionar métrica</strong>; o valor agora / máx aparece no painel e acima do jogador. <strong>Medir à mão</strong> inicia os modos do Quick Measure abaixo.</li>
+                <li><strong>Métr.</strong>: escolha uma pessoa e uma métrica (velocidade no campo, distância até a bola ou até outra pessoa, altura de um ponto do corpo, altura do salto, velocidade de um ponto do corpo), <strong>+ Adicionar métrica</strong>; o valor agora / máx aparece no painel e acima do jogador. A unidade de velocidade tem 3 estados (<strong>m/s e km/h juntos</strong>, <strong>m/s</strong>, <strong>km/h</strong>; padrão: os dois): o botão <strong>Spd</strong> da barra e os botões do passo 3 são um só controle. Define como as velocidades aparecem no painel, nos rótulos e no HUD do modo 8 &mdash; os CSV ficam em m/s. <strong>Medir à mão</strong> inicia os modos do Quick Measure abaixo.</li>
                 <li><strong>Export</strong>: C3D para o mkvis3d, BVH + script do Blender, CSV de métricas ou tudo, em <code>&lt;kick_analysis&gt;/processed_kickmeasure_&lt;data_hora&gt;/</code>; o terminal imprime o comando equivalente <code>python -m vaila.kick_measure ... --export-scene ...</code>.</li>
             </ol>
             <p>Teclas, no MEASURE (<span class="key">Q</span>):</p>
@@ -995,6 +995,22 @@ uv run --no-sync vaila/freekiki.py kick-measure PASTA [--camera reference|other]
 
         <section id="changelog">
             <h2>11. Histórico de Versões</h2>
+
+            <h3>Versão 0.4.19 (7 de Dezembro de 2026) &mdash; Velocidade em m/s e km/h juntas, com um botão</h3>
+<ul>
+  <li>Novo botão <strong>Spd</strong> na barra de ferramentas (linha de cima, logo depois do <strong>FPS</strong>; sempre presente, com ou sem um run Kick). Cada clique vai <strong>m/s &middot; km/h &rarr; m/s &rarr; km/h &rarr; m/s &middot; km/h</strong> (padrão: os dois). O rodapé diz o novo estado e o terminal imprime <code>&gt;&gt; vaila/getpixelvideo: speed unit -&gt; ...</code>.</li>
+  <li>Os valores de velocidade (selos de velocidade / aceleração do Quick Measure, métricas do Kick no painel e sobre os jogadores, velocidade da bola, HUD do modo 8) mostram <strong>as duas unidades</strong> (<code>11.2 m/s (40.3 km/h)</code>) ou a escolhida. Os botões de unidade do passo 3 do painel Kick (agora três) e o botão da barra são o mesmo estado.</li>
+  <li><code>--speed-unit {both,m/s,km/h}</code> abre naquele estado; ele sobrevive ao <strong>F8</strong> (abrir outro vídeo).</li>
+  <li>Valores guardados, o CSV de resultados e todas as exportações continuam em <strong>m/s</strong>.</li>
+</ul>
+
+            <h3>Versão 0.4.19 (6 de Dezembro de 2026) &mdash; Kick Measure: velocidade da bola, DLT própria, export 3D</h3>
+<ul>
+  <li>Painel Kick: a bola é um <strong>ator</strong> (a linha <strong>BOLA</strong> acima da lista de pessoas, ou um clique na bola no vídeo). Velocidade, <strong>Posição no campo</strong> (x, y m) e distância até uma pessoa funcionam para ela, com posição em <strong>todos</strong> os quadros (os quadros de voo que o <code>ball_3d.csv</code> deixa vazios vêm da trilha de pixels, marcados com <code>~</code>). Com a bola como ator ativo, um clique no vídeo a posiciona (marcador p0) e as métricas e a exportação acompanham.</li>
+  <li>Painel Kick, passo 3: métrica <strong>Velocidade da bola</strong> (sem pessoa, escrita ao lado da bola) e <strong>Trilha da bola &rarr; plano</strong>, que põe toda a trilha da bola no plano da linha do modo <code>8</code> (s, z, velocidade 3D e aceleração sem um clique por quadro).</li>
+  <li>Painel Kick, passo 1: <strong>Carregar DLT2D / DLT3D...</strong> carrega um <code>.dlt3d</code> / <code>.dlt2d</code> de câmera fixa (uma linha) ou por quadro para as medidas livres; <strong>Voltar à câmera do run</strong> desfaz.</li>
+  <li>Exportação: sem pasta <code>&lt;stem&gt;_3d_*</code> no run, usa a mais nova ao lado do vídeo ou pede a pasta; uma exportação que falha não deixa mais uma pasta <code>processed_kickmeasure_*</code> vazia.</li>
+</ul>
 
             <h3>Versão 0.4.19 (4 de Dezembro de 2026) &mdash; A barra de quadros chega ao último quadro; nome do arquivo e FPS no título</h3>
 <ul>

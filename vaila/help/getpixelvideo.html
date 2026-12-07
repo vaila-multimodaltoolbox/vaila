@@ -239,7 +239,7 @@
       <div class="version-info">
         <strong>Version:</strong> 0.4.19<br />
         <strong>Date:</strong> 22 July 2025<br />
-        <strong>Updated:</strong> 04 December 2026<br />
+        <strong>Updated:</strong> 07 December 2026<br />
         <strong>Authors:</strong> Prof. Dr. Paulo R. P. Santiago, Rafael L. M.
         Monteiro<br />
         <strong>Project:</strong> <i>vailá</i> - Multimodal Toolbox<br />
@@ -856,6 +856,10 @@ uv run --with opencv-python --with pygame-ce --with pandas --with numpy vaila/ge
                 <td>Set video FPS manually in Hz. The value updates timestamps and Quick Measure velocity/acceleration; <span class="key">P</span> remains reserved for Persistence.</td>
               </tr>
               <tr>
+                <td><span class="key">Spd</span> button (next to FPS)</td>
+                <td>Speed unit: m/s and km/h together &rarr; m/s &rarr; km/h (start with <code>--speed-unit</code>)</td>
+              </tr>
+              <tr>
                 <td><span class="key">L</span></td>
                 <td>Toggle Labeling mode (Bounding Boxes)</td>
               </tr>
@@ -1025,7 +1029,7 @@ uv run --no-sync vaila/freekiki.py kick-measure DIR [--camera reference|other]</
             <ol>
               <li><strong>Calib</strong>: frames per calibration source, the source of this frame, <strong>Field lines</strong> on/off.</li>
               <li><strong>Layers</strong>: <strong>Boxes</strong>, <strong>Pose 2D</strong>, <strong>Ball</strong>, <strong>Labels</strong>; role chips (all / kicker / keeper / team A / team B / referee / selected); the people list with checkboxes (a click on a player in the video selects it). <strong>Ball &rarr; marker p0 (edit / AI Track)</strong> puts the ball track into p0 only when you press it.</li>
-              <li><strong>Metrics</strong>: pick a person and a metric (speed on the pitch, distance to the ball or to another person, height of a body point, jump height, speed of a body point), <strong>+ Add metric</strong>; the value now / max shows on the panel and above the player. <strong>Measure by hand</strong> starts the Quick Measure modes below.</li>
+              <li><strong>Metrics</strong>: pick a person and a metric (speed on the pitch, distance to the ball or to another person, height of a body point, jump height, speed of a body point), <strong>+ Add metric</strong>; the value now / max shows on the panel and above the player. The speed unit has 3 states (<strong>m/s and km/h together</strong>, <strong>m/s</strong>, <strong>km/h</strong>; default: both): the <strong>Spd</strong> toolbar button and the step-3 buttons are one control. It sets how speeds are shown on the panel, video labels and mode-8 HUD &mdash; CSVs stay in m/s. <strong>Measure by hand</strong> starts the Quick Measure modes below.</li>
               <li><strong>Export</strong>: mkvis3d C3D, Blender BVH + script, metrics CSV or all, into <code>&lt;kick_analysis&gt;/processed_kickmeasure_&lt;date_time&gt;/</code>; the terminal prints the equivalent <code>python -m vaila.kick_measure ... --export-scene ...</code> command.</li>
             </ol>
             <p>Keys, in MEASURE (<span class="key">Q</span>):</p>
@@ -1949,6 +1953,22 @@ frame,p6_x,p6_y,p7_x,p7_y,p8_x,p8_y,p9_x,p9_y,p10_x,p10_y,p11_x,p11_y,p12_x,p12_
 
       <section id="version-history">
         <h2>11. Version History</h2>
+
+        <h3>Version 0.4.19 (7 December 2026) &mdash; Speed in m/s and km/h together, with a button</h3>
+        <ul>
+          <li>New toolbar button <strong>Spd</strong> (top row, right after <strong>FPS</strong>; always there, with or without a Kick run). Each click goes <strong>m/s &middot; km/h &rarr; m/s &rarr; km/h &rarr; m/s &middot; km/h</strong> (default: both). The footer says the new state and the terminal prints <code>&gt;&gt; vaila/getpixelvideo: speed unit -&gt; ...</code>.</li>
+          <li>Speed values (Quick Measure velocity / acceleration badges, Kick metrics on the panel and above the players, ball speed, the mode-8 HUD) show <strong>both units</strong> (<code>11.2 m/s (40.3 km/h)</code>) or the one chosen. The Kick panel step-3 unit buttons (now three) and the toolbar button are the same state.</li>
+          <li><code>--speed-unit {both,m/s,km/h}</code> opens in that state; it survives <span class="key">F8</span> (opening another video).</li>
+          <li>Stored values, the results CSV and every export stay in <strong>m/s</strong>.</li>
+        </ul>
+
+        <h3>Version 0.4.19 (6 December 2026) &mdash; Kick Measure: ball speed, own DLT, 3D export</h3>
+<ul>
+  <li>Kick panel: the ball is an <strong>actor</strong> (the <strong>BALL</strong> row above the people list, or a click on the ball in the video). Speed, <strong>Position on the pitch</strong> (x, y m) and distance to a person work for it, with a position on <strong>every</strong> frame (flight frames that <code>ball_3d.csv</code> leaves empty come from the pixel track, marked <code>~</code>). While the ball is the active actor, a click on the video places it (marker p0) and the metrics and the export follow.</li>
+  <li>Kick panel step 3: metric <strong>Ball speed</strong> (no person needed, written next to the ball) and <strong>Ball track &rarr; plane</strong>, which puts the whole ball track into the plane of the line of mode <code>8</code> (s, z, 3D speed, acceleration with no click per frame).</li>
+  <li>Kick panel step 1: <strong>Load DLT2D / DLT3D...</strong> loads a fixed-camera <code>.dlt3d</code> / <code>.dlt2d</code> (one row) or a per-frame file for the free measures; <strong>Back to the run camera</strong> undoes it.</li>
+  <li>Export: when the run has no <code>&lt;stem&gt;_3d_*</code> folder the newest one next to the video is used or you pick it; a failed export no longer leaves an empty <code>processed_kickmeasure_*</code> folder.</li>
+</ul>
 
         <h3>Version 0.4.19 (4 December 2026) &mdash; Frame bar reaches the last frame; file name and FPS in the title</h3>
 <ul>

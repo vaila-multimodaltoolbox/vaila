@@ -10,7 +10,7 @@ Please see AUTHORS for contributors.
 Author: Paulo Santiago
 Version: 0.4.19
 Created: 06 September 2026
-Update Date: 24 November 2026
+Update Date: 07 December 2026
 ================================================================================
 Description:
     Kinovea-style on-image calibration and measurements for `getpixelvideo.py`.
@@ -71,6 +71,9 @@ Units:
     - Calibrated session (DLT2D loaded): whatever unit the REF2D file used
       (assumed metres, "m"/"m/s"/"m/s^2", matching dlt2d.py/rec2d.py's own
       convention) — the caller may override `unit_label`.
+    - Display-only toggle: ``format_speed`` / ``format_result(..., speed_unit=)`` show
+      metres-per-second as ``m/s``, ``km/h`` (×3.6) or ``both`` (``11.2 m/s (40.3 km/h)``,
+      the default; cycle ``SPEED_UNIT_CYCLE``); stored CSVs stay in SI.
 
 License:
     This program is free software: you can redistribute it and/or modify it
@@ -1837,6 +1840,61 @@ class QuickMeasureSession:
             },
         }
 
+    def add_track_to_plane(
+        self,
+        track: dict[int, tuple[float, float]],
+        *,
+        frames: Sequence[int] | None = None,
+        skip_approximate: bool = True,
+    ) -> dict[str, int]:
+        """Mode 8 without a click per frame: put a pixel track (the ball) in the line plane.
+
+        ``track`` is ``{frame: (u, v)}`` (``KickMeasureRun.ball_uv`` or the markers p0); ``frames``
+        keeps only those frames. Every position becomes a ``plane_point`` result exactly like a
+        click of mode 8 (so ``lineplane_series`` gives s, z, speed and acceleration, the HUD
+        shows them and the session saves them). Needs the line of mode 8 (2 clicks on the grass),
+        the FPS and a ``camera3d`` calibration. Frames whose camera is ``approximate`` are left
+        out when ``skip_approximate`` (a copy of a neighbour: the ray would be wrong); frames
+        whose ray does not reach the plane are left out too. One undo step covers everything.
+        Returns ``{"added", "approximate", "no_plane", "no_camera"}`` (counts). Running it twice
+        on the same line adds the same frames again (the series keeps one row per frame).
+        """
+        self._require_fps()
+        if self._active_line_plane() is None:
+            raise QuickMeasureError("Mark the line on the grass first (key 8, 2 clicks).")
+        wanted = None if frames is None else {int(f) for f in frames}
+        counts = {"added": 0, "approximate": 0, "no_plane": 0, "no_camera": 0}
+        self.push_measure_undo()
+        self._close_running_result()
+        self.active_mode = "lineplane"
+        self.plane_ready = True
+        self.draft_points.clear()
+        for frame in sorted(int(f) for f in track):
+            if wanted is not None and frame not in wanted:
+                continue
+            u, v = track[frame]
+            if not (np.isfinite(u) and np.isfinite(v)):
+                continue
+            try:
+                cam = self._camera_track_at(frame)
+            except QuickMeasureError:
+                counts["no_camera"] += 1
+                continue
+            if skip_approximate and cam.is_approximate(frame):
+                counts["approximate"] += 1
+                continue
+            n_points = len(self.points)
+            self.draft_points = [QuickMeasurePoint(frame, float(u), float(v))]
+            try:
+                self._finalize_draft(frame)
+            except QuickMeasureError:
+                del self.points[n_points:]  # _finalize_draft appended the click before measuring
+                counts["no_plane"] += 1
+                continue
+            counts["added"] += 1
+        self.draft_points.clear()
+        return counts
+
     def lineplane_series(self, smooth_window: int = 0) -> pd.DataFrame:
         """3D position, velocity and acceleration of the ball clicked in the current line plane.
 
@@ -3041,20 +3099,187 @@ def _finite(value: Any) -> float | None:
     return number if np.isfinite(number) else None
 
 
-def format_result(result: dict) -> str:
-    """One-line text of a result; Kick Measure types add their own detail and ``±`` bound."""
+# Display-only speed conversion (stored / exported values stay in m/s).
+MPS_TO_KMH = 3.6
+SPEED_DISPLAY_UNITS: tuple[str, ...] = ("m/s", "km/h")
+# Three display states (FROZEN API, shared with kick_panel.py / getpixelvideo.py):
+# ``both`` = ``11.2 m/s (40.3 km/h)``; any unknown value behaves like ``both``.
+SPEED_UNIT_CYCLE: tuple[str, ...] = ("both", "m/s", "km/h")
+
+
+def _norm_speed_unit(unit: object) -> str:
+    """``"m/s"`` / ``"km/h"`` as given; every other value (unknown, None) is ``"both"``."""
+    if unit == "m/s":
+        return "m/s"
+    return "km/h" if unit == "km/h" else "both"
+
+
+def next_speed_unit(unit: str) -> str:
+    """Next state of the speed-unit toggle: ``both`` -> ``m/s`` -> ``km/h`` -> ``both``.
+
+    Any unknown value returns ``"both"``.
+    """
+    if unit in SPEED_UNIT_CYCLE:
+        return SPEED_UNIT_CYCLE[(SPEED_UNIT_CYCLE.index(unit) + 1) % len(SPEED_UNIT_CYCLE)]
+    return "both"
+
+
+def speed_unit_title(unit: str) -> str:
+    """Unit text for titles: ``"m/s · km/h"`` for ``both`` (and unknown), else the unit."""
+    norm = _norm_speed_unit(unit)
+    return "m/s · km/h" if norm == "both" else norm
+
+
+def speed_unit_button_label(unit: str, compact: bool = False) -> str:
+    """Toolbar button label: ``Spd: m/s · km/h`` / ``Spd: m/s`` / ``Spd: km/h``.
+
+    ``compact`` drops the prefix and the spaces of ``both``: ``m/s·km/h`` / ``m/s`` / ``km/h``.
+    """
+    title = speed_unit_title(unit)
+    if compact:
+        return title.replace(" · ", "·")
+    return f"Spd: {title}"
+
+
+def display_speed_parts(value_mps: float, *, unit: str = "m/s") -> tuple[float, str]:
+    """``(display_value, unit_label)`` for a speed stored in m/s (``unit`` ``m/s`` or ``km/h``)."""
+    if unit == "km/h":
+        return float(value_mps) * MPS_TO_KMH, "km/h"
+    return float(value_mps), "m/s"
+
+
+def display_accel_parts(value_mps2: float, *, unit: str = "m/s") -> tuple[float, str]:
+    """``(display_value, unit_label)`` for an acceleration stored in m/s²."""
+    if unit == "km/h":
+        return float(value_mps2) * MPS_TO_KMH, "km/h/s"
+    return float(value_mps2), "m/s²"
+
+
+def format_speed(value_mps: float, *, unit: str = "both", digits: int = 1) -> str:
+    """Format a speed stored in m/s for on-screen display.
+
+    ``unit`` ``m/s`` -> ``10.0 m/s``; ``km/h`` -> ``36.0 km/h``; ``both`` (default, and any
+    unknown value) -> ``10.0 m/s (36.0 km/h)``. Non-finite -> ``—``.
+    """
+    if not np.isfinite(value_mps):
+        return "—"
+    value, label = display_speed_parts(float(value_mps), unit=unit)
+    text = f"{value:.{digits}f} {label}"
+    if _norm_speed_unit(unit) == "both":
+        text += f" ({float(value_mps) * MPS_TO_KMH:.{digits}f} km/h)"
+    return text
+
+
+def format_accel(value_mps2: float, *, unit: str = "both", digits: int = 1) -> str:
+    """Format an acceleration stored in m/s² for on-screen display (same states as speed).
+
+    ``both`` -> ``1.0 m/s² (3.6 km/h/s)``.
+    """
+    if not np.isfinite(value_mps2):
+        return "—"
+    value, label = display_accel_parts(float(value_mps2), unit=unit)
+    text = f"{value:.{digits}f} {label}"
+    if _norm_speed_unit(unit) == "both":
+        text += f" ({float(value_mps2) * MPS_TO_KMH:.{digits}f} km/h/s)"
+    return text
+
+
+def _display_rate_unit(stored_unit: str, *, speed_unit: str) -> tuple[float, str] | None:
+    """Scale factor and display unit when ``stored_unit`` is SI speed/accel; else None.
+
+    ``m/s`` shows the stored value as is (None); ``km/h`` replaces it by the km/h value;
+    ``both`` (and unknown) is handled by ``_secondary_rate_unit`` (the km/h value in parentheses).
+    """
+    if speed_unit != "km/h":
+        return None
+    return _si_rate_to_kmh(stored_unit)
+
+
+def _si_rate_to_kmh(stored_unit: str) -> tuple[float, str] | None:
+    if stored_unit == "m/s":
+        return MPS_TO_KMH, "km/h"
+    if stored_unit in ("m/s^2", "m/s²"):
+        return MPS_TO_KMH, "km/h/s"
+    return None
+
+
+def _secondary_rate_unit(stored_unit: str, *, speed_unit: str) -> tuple[float, str] | None:
+    """For the ``both`` state: scale and unit of the km/h value shown in parentheses."""
+    if _norm_speed_unit(speed_unit) != "both":
+        return None
+    return _si_rate_to_kmh(stored_unit)
+
+
+def badge_value_text(unit: object, raw_value: object, *, speed_unit: str = "both") -> str:
+    """``"<value> <unit>"`` of an on-video result badge (3 decimals).
+
+    Velocity / acceleration stored in SI follow ``speed_unit``: ``both`` gives
+    ``1.000 m/s (3.600 km/h)``. A non-numeric value is shown as is; pixel units are unchanged.
+    """
+    unit_s = str(unit or "").strip()
+    try:
+        value = float(raw_value)  # ty: ignore[invalid-argument-type]
+    except (TypeError, ValueError):
+        return f"{raw_value} {unit_s}".rstrip()
+    if not np.isfinite(value):
+        return f"{raw_value} {unit_s}".rstrip()
+    scale = _display_rate_unit(unit_s, speed_unit=speed_unit)
+    if scale is not None:
+        value, unit_s = value * scale[0], scale[1]
+    text = f"{value:.3f} {unit_s}".rstrip()
+    second = _secondary_rate_unit(unit_s, speed_unit=speed_unit)
+    if second is not None:
+        text += f" ({value * second[0]:.3f} {second[1]})"
+    return text
+
+
+def format_result(result: dict, *, speed_unit: str = "both") -> str:
+    """One-line text of a result; Kick Measure types add their own detail and ``±`` bound.
+
+    ``speed_unit`` is display-only: ``m/s``, ``km/h`` or ``both`` (default; any unknown value
+    behaves like ``both``). Velocity / acceleration values stored as ``m/s`` / ``m/s^2`` (and
+    plane_point / event speed extras in metres) are scaled by 3.6 when ``speed_unit`` is
+    ``km/h``; with ``both`` the m/s value stays first and the km/h value follows in
+    parentheses (``Velocity: 1.0000 m/s (3.6000 km/h) ± 0.2 (0.72 km/h)``). Pixel units and
+    non-speed types are unchanged. Stored values and exports never change.
+    """
     rtype = str(result["type"])
     label = rtype.replace("_", " ").capitalize()
+    stored_unit = str(result.get("unit") or "")
+    raw_value = result["value"]
+    try:
+        value_f = float(raw_value)
+    except (TypeError, ValueError):
+        value_f = float("nan")
+    scale = _display_rate_unit(stored_unit, speed_unit=speed_unit)
+    if scale is not None and np.isfinite(value_f):
+        value_f, stored_unit = value_f * scale[0], scale[1]
+        value_txt = f"{value_f:.4f}"
+    elif np.isfinite(value_f):
+        value_txt = f"{value_f:.4f}"
+        second = _secondary_rate_unit(stored_unit, speed_unit=speed_unit)
+        if second is not None:
+            # "both": the stored m/s value first, the km/h value in parentheses.
+            stored_unit = f"{stored_unit} ({value_f * second[0]:.4f} {second[1]})"
+    else:
+        value_txt = str(raw_value)
     axis = result.get("axis")
     if axis:
-        return f"{label} ({axis}): {result['value']:.4f} {result['unit']}"
-    text = f"{label}: {result['value']:.4f} {result['unit']}"
+        return f"{label} ({axis}): {value_txt} {stored_unit}"
+    text = f"{label}: {value_txt} {stored_unit}"
     extra = result.get("extra") or {}
     if not extra:
         return text
     unc = _finite(extra.get("uncertainty"))
     if unc is not None:
-        text += f" ± {unc:.3g}"
+        # Uncertainty of a velocity/accel result follows the same display scale.
+        if scale is not None:
+            text += f" ± {unc * scale[0]:.3g}"
+        else:
+            text += f" ± {unc:.3g}"
+            second = _secondary_rate_unit(str(result.get("unit") or ""), speed_unit=speed_unit)
+            if second is not None:
+                text += f" ({unc * second[0]:.3g} {second[1]})"
     unit = str(extra.get("length_unit") or "")
     details: list[str] = []
     if rtype == "plane_point":
@@ -3062,14 +3287,30 @@ def format_result(result: dict) -> str:
         if s is not None:
             details.append(f"s {s:.3f} {unit}")
         speed, accel = _finite(extra.get("speed")), _finite(extra.get("accel"))
+        both = _norm_speed_unit(speed_unit) == "both"
         if speed is not None:
-            details.append(f"speed {speed:.3f} {unit}/s")
+            if unit == "m" and speed_unit == "km/h":
+                details.append(f"speed {format_speed(speed, unit='km/h', digits=3)}")
+            elif unit == "m" and both:
+                details.append(f"speed {format_speed(speed, unit='both', digits=3)}")
+            else:
+                details.append(f"speed {speed:.3f} {unit}/s")
         if accel is not None:
-            details.append(f"accel {accel:.3f} {unit}/s^2")
+            if unit == "m" and speed_unit == "km/h":
+                details.append(f"accel {format_accel(accel, unit='km/h', digits=3)}")
+            elif unit == "m" and both:
+                details.append(f"accel {accel:.3f} m/s^2 ({accel * MPS_TO_KMH:.3f} km/h/s)")
+            else:
+                details.append(f"accel {accel:.3f} {unit}/s^2")
     elif rtype == "event":
         speed = _finite(extra.get("speed"))
         if speed is not None:
-            details.append(f"mean speed {speed:.3f} {unit}/s")
+            if unit == "m" and speed_unit == "km/h":
+                details.append(f"mean speed {format_speed(speed, unit='km/h', digits=3)}")
+            elif unit == "m" and _norm_speed_unit(speed_unit) == "both":
+                details.append(f"mean speed {format_speed(speed, unit='both', digits=3)}")
+            else:
+                details.append(f"mean speed {speed:.3f} {unit}/s")
     elif rtype == "spin":
         turns, rpm = extra.get("turns"), _finite(extra.get("rpm"))
         details.append(f"{turns} turn(s)")
@@ -3239,7 +3480,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     except QuickMeasureError as exc:
         print(f">> vaila/quickmeasure: error: {exc}")
         return 2
-    print(f">> vaila/quickmeasure: {format_result(result)}")
+    print(f">> vaila/quickmeasure: {format_result(result, speed_unit='m/s')}")
     if args.out:
         row = pd.DataFrame(
             [
@@ -3427,6 +3668,7 @@ def draw_quickmeasure_overlay(
     frame: int | None = None,
     lang: str = "en",
     view_rect: Sequence[int] | None = None,
+    speed_unit: str = "both",
 ):
     """Draw completed measurements (with value badges) + in-progress draft.
 
@@ -3438,6 +3680,8 @@ def draw_quickmeasure_overlay(
     removes the black bars and the side panel); anchored lines are clipped to it and an anchored
     point outside it gets the edge marker. Default: the whole window. Pixel-anchored drawing
     ignores it.
+    ``speed_unit`` (``both`` default, ``m/s`` or ``km/h``) is display-only for velocity /
+    acceleration badges; ``both`` reads ``1.000 m/s (3.600 km/h)``.
 
     With a per-frame ``camera3d`` calibration (moving camera) and ``frame`` given, the points of
     ``ANCHORED_RESULT_TYPES`` results and of the draft are drawn where the pitch spot they were
@@ -3615,21 +3859,13 @@ def draw_quickmeasure_overlay(
             _badge(f"{result_type_label('height', lang)} {z_m:.2f} m", p1, border=color_guide)
 
     def _result_label(idx: int, r: dict, rtype: str) -> str:
-        unit = str(r.get("unit", "") or "").strip()
-        try:
-            value = float(r.get("value", float("nan")))
-            value_txt = f"{value:.3f}"
-        except (TypeError, ValueError):
-            value_txt = str(r.get("value", "?"))
+        # ``value_txt`` is "<value> <unit>"; velocity / acceleration follow ``speed_unit``.
+        value_txt = badge_value_text(r.get("unit", ""), r.get("value", "?"), speed_unit=speed_unit)
         axis = str(r.get("axis") or "").strip()
         name = result_type_label(rtype, lang)
         if rtype == "level" and axis:
-            label = f"#{idx} · {name} · {axis} · {value_txt}"
-        else:
-            label = f"#{idx} · {name} · {value_txt}"
-        if unit:
-            label = f"{label} {unit}"
-        return label
+            return f"#{idx} · {name} · {axis} · {value_txt}"
+        return f"#{idx} · {name} · {value_txt}"
 
     if show_results:
         for idx, r in enumerate(session.results, start=1):
@@ -4062,6 +4298,25 @@ def _sparse_frames_substitute(path: str, *, is_3d: bool, total_frames: int | Non
     )
 
 
+def _fixed_camera_calibration(
+    df: pd.DataFrame, path: str, total_frames: int | None, unit_label: str
+) -> QuickMeasureCalibration:
+    """``camera3d`` of a fixed camera: the one DLT3D row (``frame,L1..L11``) for every frame.
+
+    The world axes are the ones of the file (the reference points of its DLT3D): keys ``1``-``6``
+    give the ``(x, y)`` of the plane ``z = 0`` of that frame of reference, and the modes 7, 8 and
+    ``.`` cut rays with vertical planes of the same frame of reference.
+    """
+    row = df.iloc[0, 1:].to_numpy(dtype=float, na_value=np.nan)
+    if not np.isfinite(row).all():
+        raise QuickMeasureError("DLT3D parameters must be finite (no NaN or infinity).")
+    P = np.array([row[0:4], row[4:8], [row[8], row[9], row[10], 1.0]])
+    n = int(total_frames) if total_frames else 1
+    km = _kick_measure()
+    track = km.CameraTrack.from_matrices(dict.fromkeys(range(n), P), n_frames=n)
+    return QuickMeasureCalibration.from_camera_track(track, unit_label=unit_label, source=path)
+
+
 def load_frames_calibration(
     path: str | os.PathLike,
     *,
@@ -4072,9 +4327,11 @@ def load_frames_calibration(
 
     * ``<stem>_frames.dlt3d`` (``frame,L1..L11``, one row per video frame) becomes ONE
       ``camera3d`` calibration (``from_camera_track``): every click uses the camera of its own
-      frame (ground point and heights, in metres of the FreeKiki pitch).
+      frame (ground point and heights, in metres of the FreeKiki pitch). A ``.dlt3d`` with a
+      single row is a fixed camera: the same camera for every frame (``_fixed_camera_calibration``).
     * ``<stem>_frames.dlt2d`` (``frame,L1..L8``) becomes the list of per-frame DLT2D
       calibrations (``from_dlt2d_sequence``); install them with ``set_calibration(c, frame=i)``.
+      One row is a fixed camera (a list of one calibration).
 
     ``total_frames`` makes a ``.dlt3d`` with a different number of rows than the video an error
     (a camera per frame is the whole point: a short file would silently reuse the wrong camera).
@@ -4097,11 +4354,13 @@ def load_frames_calibration(
         raise QuickMeasureError(
             "A per-frame DLT3D has a frame column and 11 parameters (frame,L1..L11)."
         )
+    if len(df) == 1:
+        return _fixed_camera_calibration(df, path, total_frames, unit_label)
     if total_frames is not None and len(df) != int(total_frames):
         raise QuickMeasureError(
-            f"DLT3D has {len(df)} rows; the video has {total_frames} frames. A per-frame "
-            "calibration needs exactly one row per video frame (use the *_frames.dlt3d "
-            "written next to the SAM 3 outputs, not the sparse FreeKiki .dlt3d)."
+            f"DLT3D has {len(df)} rows; the video has {total_frames} frames. Use one row (a fixed "
+            "camera) or exactly one row per video frame (the *_frames.dlt3d written next to the "
+            "SAM 3 outputs, not the sparse FreeKiki .dlt3d)."
         )
     reader = getattr(_kick_measure(), "read_frame_calibration", None)
     if reader is None:

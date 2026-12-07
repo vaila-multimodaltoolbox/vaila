@@ -8,7 +8,7 @@
 
 [Project documentation](../../docs/index.md) · [GitHub](https://github.com/vaila-multimodaltoolbox/vaila) · [README](../../README.md)
 
-**Documented topics:** 149 | **Categories:** 7 | **Generated on:** 04/12/2026 (v0.4.19)
+**Documented topics:** 149 | **Categories:** 7 | **Generated on:** 07/12/2026 (v0.4.19)
 
 This page lists every help topic under `vaila/help/` with links to HTML and Markdown.
 

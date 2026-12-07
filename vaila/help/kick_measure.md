@@ -9,7 +9,7 @@
 | **Category** | Analysis |
 | **File** | `vaila/kick_measure.py` |
 | **Version** | 0.4.19 |
-| **Updated** | 24 November 2026 |
+| **Updated** | 07 December 2026 |
 | **Author** | Paulo Roberto Pereira Santiago |
 | **GUI** | Yes (measuring happens in `getpixelvideo.py`, with the step panel of `kick_panel.py`; this module is the logic behind it) |
 | **CLI** | Yes (`python -m vaila.kick_measure --run DIR`, `freekiki.py kick-measure DIR`, `getpixelvideo.py --kick-run DIR`, `python -m vaila.kick_measure --run DIR --export-scene OUT`, `python -m vaila.kick_measure --run DIR --write-cameras`, `freekiki.py kick-cameras DIR`) |
@@ -55,9 +55,9 @@ Why: with 31 boxes, labels and the ball in p0 drawn at once, nothing could be me
 
 | Step | What it has |
 |------|-------------|
-| **1 Calib** | Frames counted by calibration source (DLT3D, solved, tracked, approximate), the source of **this** frame, and **Field lines** on/off. Check that the pitch lines sit on the grass, then go on. |
-| **2 Layers** | Toggles **Boxes**, **Pose 2D**, **Ball**, **Labels**; role chips **all / kicker / keeper / team A / team B / referee / selected**; the list of people with a checkbox each (the wheel over the panel scrolls it). A click on a player in the video selects it. **Ball → marker p0 (edit / AI Track)** puts the ball track into p0, only when you press it. |
-| **3 Metrics** | Choose the person among the selected ones, the metric and, when needed, the body point, then **+ Add metric**. Each added metric shows the value *now* / *max* in the panel and above the player in the video. Below, **Measure by hand** buttons start the Quick Measure modes: `1` distance, `3` angle, `4` velocity, `7` height base+top, `8` line plane, `9` event time, `0` spin, `,` arc, `.` height line. |
+| **1 Calib** | Frames counted by calibration source (DLT3D, solved, tracked, approximate), the source of **this** frame, and **Field lines** on/off. Check that the pitch lines sit on the grass, then go on. **Load DLT2D / DLT3D...** replaces the run camera by a `.dlt2d` / `.dlt3d` of your own (a fixed camera with one row, or one row per frame) for the free measures; **Back to the run camera** undoes it. |
+| **2 Layers** | Toggles **Boxes**, **Pose 2D**, **Ball**, **Labels**; role chips **all / kicker / keeper / team A / team B / referee / selected**; the list of people with a checkbox each (the wheel over the panel scrolls it). A click on a player in the video selects it. The **BALL** row on top of the list (always there, even with no track) selects the ball as an actor, and so does a click on the ball in the video. **Ball → marker p0 (edit / AI Track)** puts the ball track into p0, only when you press it. |
+| **3 Metrics** | Choose the person among the selected ones, the metric and, when needed, the body point, then **+ Add metric**. Each added metric shows the value *now* / *max* in the panel and above the player in the video. Toggle **m/s + km/h** | **m/s** | **km/h** (default `m/s + km/h`, e.g. `11.2 m/s (40.3 km/h)`) for how speeds are shown; the same choice is made by the *Spd* button of the getpixelvideo toolbar; CSVs stay in m/s. **Ball speed on the grass** needs no person. **Ball track → plane** (next to *Measure by hand*) puts the whole ball track into the plane of the line of mode `8` (see below). Below, **Measure by hand** buttons start the Quick Measure modes: `1` distance, `3` angle, `4` velocity, `7` height base+top, `8` line plane, `9` event time, `0` spin, `,` arc, `.` height line. |
 | **4 Export** | **mkvis3d C3D**, **Blender BVH + script**, **Metrics CSV** or **All**; **Open mkvis3d** and **Open Blender** launch the viewers without blocking the window. |
 
 Collapse the panel with ▶ and reopen it from the tab at the right edge.
@@ -66,18 +66,35 @@ Collapse the panel with ▶ and reopen it from the tab at the right edge.
 
 | Metric | What it is | Unit |
 |--------|-----------|------|
-| Speed on the pitch (`speed`) | speed of the feet point of the person on the grass | m/s |
+| Speed on the pitch (`speed`) | speed of the feet point of the person on the grass | m/s (display: m/s, km/h or both) |
 | Distance to the ball (`distance_ball`) | feet point to the ball on the grass | m |
 | Distance to another person (`distance_person`) | needs a second selected person | m |
 | Height of a body point (`height_kpt`) | `z` of the point in the 3D pose | m |
 | Jump height (`jump`) | rise of the pelvis over the standing baseline (median of the first 10 valid frames); the summary max is the jump | m |
-| Speed of a body point (`kpt_speed`) | 3D speed of the point | m/s |
+| Speed of a body point (`kpt_speed`) | 3D speed of the point | m/s (display: m/s, km/h or both) |
+| Position on the pitch (`position`) | `(x, y)` m of a person or of the ball (the CSV has the columns `... x (m)` / `... y (m)`; `--metric position:-1` is the ball) | m |
+| Ball speed (`ball_speed`) | speed of the ball on the grass (no person; `--metric ball_speed:0`). From `ball_3d.csv`, else the ball track cut with the plane of the ball on the grass (`projected_uv`). A ball in the air is not on that plane, so the value is horizontal and low there: use mode `8` | m/s (display: m/s, km/h or both) |
 
 Body points: `pelvis` (mean of both hips), `head`, `neck`, `left_wrist`, `right_wrist`, `left_ankle`, `right_ankle`. Frames without data give no value (never an invented one); a metric that cannot be computed (for example a distance with no second person) says why.
 
+### The ball as an actor
+
+- The **BALL** row (step 2, above the people list; id `-1` in `--metric`) is always listed. Select it by ticking the row or by clicking the ball in the video (the *Ball* layer turns on). It then works like a person: **Speed**, **Position on the pitch** (x, y m) and **Distance to person** (the ball and a ticked person). Body-point metrics (height, jump, point speed) and distance to the ball are refused for it.
+- The ball position is built **frame by frame**: `ball_3d.csv` where it has an on-field row, else the ball pixel track cut with the plane of the ball on the grass (`projected_uv`). The flight frames, where the pipeline leaves `ball_3d.csv` empty, therefore have a position and a speed too. A ball in the air is not on that plane: those values are approximate (the label shows `~` before the numbers); for the flight use mode `8`.
+- **Place the ball by hand:** while the ball is the active actor (steps 2 and 3), a click on the video puts the ball at that point in the current frame (marker p0, saved with the markers). The ball positions, the metrics and the export follow at once (those frames win over `ball_3d.csv`).
+
+### Ball in the speed measures
+
+- **Panel metric `ball_speed`** (step 3): the speed of the ball on the grass, shown next to the ball in the video. It works with no person selected. `distance_ball` also falls back to the ball track when the run has no `ball_3d.csv`.
+- **Ball track → plane** (step 3): mark the kick line with mode `8` (2 clicks on the grass, kick point and arrival point), then press the button. Every position of the ball track (marker p0 where you edited it) is placed in the vertical plane of that line, so s, z, 3D speed and acceleration come for every frame with no click per frame (the HUD shows them; the session saves `*_lineplane_series.csv`). Frames on an `approximate` camera are left out. One `Ctrl+Z` undoes the whole track.
+
+### Fixed or own calibration for free measures
+
+**Load DLT2D / DLT3D...** (step 1) and **CALIB → L** accept: `<stem>_frames.dlt3d` / `.dlt2d` (one row per frame), a **fixed-camera `.dlt3d`** (one row, 11 parameters: the same camera for every frame, `camera3d`, so keys `1`-`6`, `7`, `8` and `.` work in the frame of reference of that file, plane `z = 0`) and a **one-row `.dlt2d`**. Any other row count is refused.
+
 ### Export
 
-The export goes into `<kick_analysis>/processed_kickmeasure_YYYYMMDD_HHMMSS/`. With **nobody selected** it exports every person that has a 3D pose.
+The export goes into `<kick_analysis>/processed_kickmeasure_YYYYMMDD_HHMMSS/` (the folder is created only when there is something to write). The 3D poses come from the `<stem>_3d_*` folder of the run; when the pipeline stopped before the 3D stage that folder does not exist, so *vailá* uses the newest `<stem>_3d_*` next to the video (or the run) that holds `poses_3d_on_field.csv`, and if there is none the export asks you to pick one. Without `ball_3d.csv` the ball of the scene is the ball track on the grass plane. With **nobody selected** it exports every person that has a 3D pose.
 
 | File | Content |
 |------|---------|
