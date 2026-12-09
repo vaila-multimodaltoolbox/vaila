@@ -12,7 +12,7 @@ Please see AUTHORS for contributors.
 Author: Paulo Santiago
 Version: 0.4.19
 Created: 27 November 2026
-Update Date: 28 November 2026
+Update Date: 09 December 2026
 
 ================================================================================
 Description
@@ -148,6 +148,7 @@ class BodyMesh:
     native_stature_cm: float
     standing_view: str
     posed_kps_cm: dict[str, np.ndarray] = field(default_factory=dict)
+    posed_vertices_cm: dict[str, np.ndarray] = field(default_factory=dict)
 
 
 # ---------------------------------------------------------------------------
@@ -413,10 +414,12 @@ def build_body_mesh(
     nv, nk = mhr_mesh(estimator, fused.shape, fused.scale)
     nv, nk = _floor_shift(nv, nk)
     posed: dict[str, np.ndarray] = {}
+    posed_verts: dict[str, np.ndarray] = {}
     for fit in fits:
         pv, pk = mhr_mesh(estimator, fused.shape, fused.scale, fit.body_pose, fit.hand_pose)
-        _pv, pk = _floor_shift(pv, pk)
-        posed[fit.view] = pk * k
+        pv_shifted, pk_shifted = _floor_shift(pv, pk)
+        posed[fit.view] = pk_shifted * k
+        posed_verts[fit.view] = pv_shifted * k
     return BodyMesh(
         faces=np.asarray(estimator.faces),
         neutral_vertices_cm=nv * k,
@@ -427,6 +430,7 @@ def build_body_mesh(
         native_stature_cm=native_cm,
         standing_view=stand.view,
         posed_kps_cm=posed,
+        posed_vertices_cm=posed_verts,
     )
 
 

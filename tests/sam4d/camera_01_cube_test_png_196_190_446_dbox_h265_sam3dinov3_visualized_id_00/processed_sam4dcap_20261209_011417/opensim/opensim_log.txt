@@ -1,0 +1,15 @@
+[2026-12-09 01:14:17.583] [cout] [error] 
+               MODEL: camera_01_cube_test_png_196_190_446_dbox_h265_id_00_scaled
+         coordinates: 33
+              forces: 0
+           actuators: 0
+             muscles: 0
+            analyses: 0
+              probes: 0
+              bodies: 20
+              joints: 20
+         constraints: 0
+             markers: 43
+         controllers: 0
+  contact geometries: 0
+misc modelcomponents: 0

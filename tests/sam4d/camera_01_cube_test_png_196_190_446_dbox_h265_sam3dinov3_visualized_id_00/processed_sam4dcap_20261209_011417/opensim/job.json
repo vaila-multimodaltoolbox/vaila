@@ -1,0 +1,25 @@
+{
+  "marker_set_xml": "/home/preto/data/vaila/.local/third_party/opencap-core/opensimPipeline/Models/LaiUhlrich2022_markers_augmenter.xml",
+  "scale_setup_xml": "/home/preto/data/vaila/.local/third_party/opencap-core/opensimPipeline/Scaling/Setup_scaling_LaiUhlrich2022_any_pose.xml",
+  "ik_setup_xml": "/home/preto/data/vaila/.local/third_party/opencap-core/opensimPipeline/IK/Setup_IK.xml",
+  "generic_model": "/home/preto/data/vaila/.local/third_party/opencap-core/opensimPipeline/Models/LaiUhlrich2022.osim",
+  "disable_coordinate_tasks": false,
+  "stem": "camera_01_cube_test_png_196_190_446_dbox_h265_id_00",
+  "trc": "/home/preto/data/vaila/tests/sam4d/camera_01_cube_test_png_196_190_446_dbox_h265_sam3dinov3_visualized_id_00/processed_sam4dcap_20261209_011417/camera_01_cube_test_png_196_190_446_dbox_h265_id_00_opencap43.trc",
+  "mass_kg": 87.0,
+  "height_m": 1.83,
+  "scale_time_range": [
+    7.333333333333333,
+    8.333333333333334
+  ],
+  "ik_time_range": [
+    0.0,
+    8.533333333333333
+  ],
+  "out_dir": "/home/preto/data/vaila/tests/sam4d/camera_01_cube_test_png_196_190_446_dbox_h265_sam3dinov3_visualized_id_00/processed_sam4dcap_20261209_011417/opensim",
+  "run_ik": true,
+  "scene_dir": "/home/preto/data/vaila/tests/sam4d/camera_01_cube_test_png_196_190_446_dbox_h265_sam3dinov3_visualized_id_00/processed_sam4dcap_20261209_011417/scene",
+  "geometry_dirs": [
+    "/home/preto/data/vaila/.local/third_party/opensim-models/Geometry"
+  ]
+}

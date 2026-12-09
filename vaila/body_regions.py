@@ -12,7 +12,7 @@ Please see AUTHORS for contributors.
 Author: Paulo Santiago
 Version: 0.4.19
 Created: 28 November 2026
-Update Date: 28 November 2026
+Update Date: 09 December 2026
 
 ================================================================================
 Description
@@ -679,20 +679,21 @@ def regional_composition(
             "fat_kg_sd": None if sd_pct is None else round(m * sd_pct / 100.0, 3),
         }
 
+    fat_kg_exact = {p: pct[p] / 100.0 * mass[p] for p in PARTS}
     for p in PARTS:
-        row(p, mass[p], pct[p] / 100.0 * mass[p], model(p)[1], vol[p])
+        row(p, mass[p], fat_kg_exact[p], model(p)[1], vol[p])
     no_head = [p for p in PARTS if p != "head"]
     row(
         "subtotal",
         sum(mass[p] for p in no_head),
-        sum(rows[p]["fat_kg"] for p in no_head),
+        sum(fat_kg_exact[p] for p in no_head),
         None,
         sum(vol[p] for p in no_head),
     )
     row(
         "total",
         sum(mass.values()),
-        sum(rows[p]["fat_kg"] for p in PARTS),
+        sum(fat_kg_exact[p] for p in PARTS),
         body_fat_sd,
         volumes["total"],
     )

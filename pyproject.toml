@@ -171,6 +171,12 @@ sapiens = [
     "transformers>=4.40",
     "safetensors>=0.4",
 ]
+opensim = [
+    # Official OpenSim Python wheels (Apache-2.0, cp312 for Linux x86_64, macOS universal2,
+    # Windows) used by vaila/sam4dcap_twin.py for Scale + IK. Only needs numpy>=2.1.
+    # CUDA machines: delta-install with `bash bin/setup_sam4dcap.sh` (never `uv sync`).
+    "opensim>=4.6",
+]
 blender = [
     "fake-bpy-module-latest",
 ]

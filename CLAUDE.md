@@ -44,6 +44,7 @@ uv sync --no-group cpu --group cuda129         # NVIDIA legacy drivers < 580 (CU
 uv sync --extra sam            # SAM 3 optional stack; video still needs NVIDIA CUDA at runtime
 uv sync --extra sapiens        # Sapiens2 Pose (308 kp); bash bin/setup_sapiens2.sh after
 uv sync --extra fifa           # FIFA Skeletal Tracking Light (SAM 3D Body + PyTorch Lightning)
+uv sync --extra opensim        # OpenSim 4.6 for SAM4Dcap Twin; CUDA: bash bin/setup_sam4dcap.sh (delta install)
 uv sync --frozen               # CI mode: fail if lock is outdated
 
 # RECOMMENDED: unified interactive bootstrap (auto-detects OS + NVIDIA + extras)
@@ -213,7 +214,7 @@ Two dispatch patterns:
 | Area | Buttons |
 | --- | --- |
 | Frame A (r1) | Rename · Import · Export · Copy · Move · Remove · Tree · Find · Transfer |
-| Frame B (r1) | IMU · MoCap Cluster · MoCap Full Body · **Markerless 2D** (coringa: MediaPipe (CPU/GPU), Advanced, YOLOv26 MediaPipe, Yolo+Markerless_MP, YOLOv26 Tracker/Pose/Seg/Train, SAM 3 video, Sapiens2 Pose, SAM3+Sapiens2 [+Visualize ID], Markerless Hands, MP Angles, Face Mesh, Crop Face, Markerless Live) · **Markerless 3D** (coringa: Standard/Advanced YOLO lift, SAM3+DINOv3 3D [+Visualize ID], YOLO26 Depth 3D) |
+| Frame B (r1) | IMU · MoCap Cluster · MoCap Full Body · **Markerless 2D** (coringa: MediaPipe (CPU/GPU), Advanced, YOLOv26 MediaPipe, Yolo+Markerless_MP, YOLOv26 Tracker/Pose/Seg/Train, SAM 3 video, Sapiens2 Pose, SAM3+Sapiens2 [+Visualize ID], Markerless Hands, MP Angles, Face Mesh, Crop Face, Markerless Live) · **Markerless 3D** (coringa: SAM3+DINOv3 3D [+Visualize ID], Monocular → DLT/Planar world, SAM4Dcap Twin → OpenSim, YOLO26 Depth 3D) |
 | Frame B (r2) | Vector Coding · EMG · Force Plate · GNSS/GPS · MEG/EEG |
 | Frame B (r3) | HR/ECG · Vertical Jump · Cube2D · Animal Open Field |
 | Frame B (r4) | ML Walkway |

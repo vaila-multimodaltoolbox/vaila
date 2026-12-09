@@ -1,7 +1,7 @@
 <#
 .SYNOPSIS
     Unified interactive bootstrap for vailá on Windows (PowerShell).
-    Updated: 16 November 2026; Version: 0.4.19.
+    Updated: 09 December 2026; Version: 0.4.19.
 
 .DESCRIPTION
     Detects OS / architecture / NVIDIA GPU, picks the PyTorch dependency group
@@ -23,7 +23,7 @@
     and gpu are still accepted.
 
 .PARAMETER Extras
-    Comma-separated list of extras (sam, fifa, sapiens, upscaler, dev).
+    Comma-separated list of extras (sam, fifa, sapiens, opensim, upscaler, dev).
 
 .PARAMETER NonInteractive
     Skip all prompts; use detected / supplied values.
@@ -176,6 +176,7 @@ function Detect-InstalledExtras {
         if (& $py -c "import sam3" 2>$null) { $detected += 'sam' }
         if (& $py -c "import sapiens" 2>$null) { $detected += 'sapiens' }
         if (& $py -c "import pytorch_lightning" 2>$null) { $detected += 'fifa' }
+        if (& $py -c "import opensim" 2>$null) { $detected += 'opensim' }
         if (& $py -c "import diffusers" 2>$null) { $detected += 'upscaler' }
         if (& $py -c "import pytest" 2>$null) { $detected += 'dev' }
     }
@@ -230,7 +231,7 @@ if (-not $NonInteractive -and -not $Yes) {
 
 # ---------- extras ----------
 # Identical on every platform, because there is only one pyproject.toml.
-$AvailableExtras = @('sam','fifa','sapiens','upscaler','dev')
+$AvailableExtras = @('sam','fifa','sapiens','opensim','upscaler','dev')
 
 if ($Full -or $Extras -eq 'all') {
     $Chosen = $AvailableExtras
@@ -244,6 +245,7 @@ if ($Full -or $Extras -eq 'all') {
     Write-Host '  sam      = SAM 3 video segmentation (sam3==0.1.3; CUDA at runtime)'
     Write-Host '  fifa     = FIFA Skeletal Tracking Light (pytorch-lightning, timm, ...)'
     Write-Host '  sapiens  = Sapiens2 Pose (transformers + safetensors; CUDA; then bin/setup_sapiens2.ps1)'
+    Write-Host '  opensim  = OpenSim 4.6 Scale + IK for SAM4Dcap Twin (CPU; then bin/setup_sam4dcap.ps1)'
     Write-Host '  upscaler = diffusers (image upscaling)'
     Write-Host '  dev      = ruff, ty, pytest (developer tooling)'
     $r = Read-Host "Extras to install [default: '$SuggestedExtras']"

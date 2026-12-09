@@ -1,7 +1,7 @@
 # SAM3+DINOv3 3D — Visualize selected ID(s)
 
-**Version:** 0.4.10
-**Updated:** 2026-10-19
+**Version:** 0.4.19
+**Updated:** 2026-12-09
 
 This CPU-only tool rerenders an existing `processed_sam3dinov3_*` (SAM3+DINOv3 3D / SAM 3D Body) result. It does not load SAM3 or SAM 3D Body weights, so it is safe to run right after a GPU inference run to isolate one or more people, and does not repeat GPU allocation.
 
@@ -56,9 +56,9 @@ This writes `meshes_obj/frame_NNNNNN.obj` (or `meshes_ply/frame_NNNNNN.ply`) —
 
 **To view it in Blender:**
 
-1. `Edit > Preferences > Add-ons`, enable the built-in **"Mesh: Stop Motion OBJ"** add-on (ships with Blender, no download needed).
-2. `File > Import > Mesh Sequence`, then point it at the `meshes_obj/` (or `meshes_ply/`) folder.
-3. Blender creates one object that swaps its mesh data every frame — press play to see the body move.
+Open *vailá* → Frame C → Visualization → **Animation Blender** and select this folder. A single-ID `--export-mesh obj` writes `*_blender_skeleton_viz.py` next to `meshes_obj/`. That companion maps the camera frame (+Y down, Z depth) onto Blender Z-up with `(x, z, −y)`. X is unchanged, so left and right stay put, and the feet are not snapped to Z = 0.
+
+Stop Motion OBJ loads `meshes_obj/` raw and does not convert axes, so the person stays on their side. Use Animation Blender / the companion script instead.
 
 > **Note:** `sam3sapiens2_visualize.py` (SAM3+Sapiens2, 2D/3D **keypoints only**) has no surface mesh — Sapiens2 does not regress a body mesh, only joints — so mesh export only applies to the SAM3+DINOv3 3D pipeline. If you only need a skeleton in Blender, drive an Empty/Armature per joint from the `*_id_NN_mhr70_rec3d.csv` (or the Sapiens2 equivalent) instead.
 

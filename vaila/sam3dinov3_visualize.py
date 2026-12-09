@@ -5,8 +5,8 @@ Authors: Paulo Santiago, Sergio Barroso, Felipe Dias, Lennin Abrão
 Email: paulosantiago@usp.br
 GitHub: https://github.com/vaila-multimodaltoolbox/vaila
 Creation Date: 01 August 2026
-Update Date: 28 October 2026
-Version: 0.4.14
+Update Date: 09 December 2026
+Version: 0.4.19
 
 Description:
     CPU-only rerenderer for an existing SAM3+DINOv3 3D (SAM 3D Body) run. It
@@ -36,8 +36,10 @@ Description:
 
     When the source run used --save-mesh, --export-mesh {obj,ply} writes the
     selected person's per-frame body mesh (vertices + shared MHR faces, with
-    cam_t translation applied) as a Blender-importable sequence (built-in
-    "Stop Motion OBJ" add-on: Import > Mesh Sequence).
+    cam_t translation applied). A single-ID OBJ export also writes the
+    Animation Blender companion, which stands the camera-frame mesh up on
+    Blender Z with (x, z, -y). Stop Motion OBJ loads the raw files and does
+    not convert axes.
 
 Usage:
     uv run python -u vaila/sam3dinov3_visualize.py \
@@ -1387,6 +1389,46 @@ def write_selected_artifacts(
     return written
 
 
+def _write_monocular_blender_companion(
+    output_dir: Path, payload: dict[str, Any], n_frames: int
+) -> None:
+    """Write the Animation Blender script with the camera-frame axis fix.
+
+    Single-ID OBJ export only. The mesh files stay in the camera frame;
+    the companion rotates each vertex to ``(x, z, -y)`` when Blender runs.
+    """
+    try:
+        from .blender_viz import find_run_file_base, infer_skeleton_preset
+        from .rec3d import AXIS_CORRECTION_MONOCULAR, generate_blender_companion_script
+    except ImportError:
+        from blender_viz import (  # ty: ignore[unresolved-import]
+            find_run_file_base,
+            infer_skeleton_preset,
+        )
+        from rec3d import (  # ty: ignore[unresolved-import]
+            AXIS_CORRECTION_MONOCULAR,
+            generate_blender_companion_script,
+        )
+    file_base = find_run_file_base(output_dir)
+    if not file_base:
+        _log("No CSV in the visualize folder; skipping the Blender companion script.")
+        return
+    raw_fps = payload.get("fps")
+    point_rate = 30.0
+    if isinstance(raw_fps, int | float) and not isinstance(raw_fps, bool) and raw_fps > 0:
+        point_rate = float(raw_fps)
+    script = generate_blender_companion_script(
+        str(output_dir),
+        file_base,
+        skeleton_json_path=infer_skeleton_preset(70),
+        point_rate=point_rate,
+        n_frames=int(n_frames),
+        mesh_dir="meshes_obj",
+        axis_correction=AXIS_CORRECTION_MONOCULAR,
+    )
+    _log(f"Blender companion (upright, monocular_y_down) -> {script}")
+
+
 def visualize_selected_ids(
     run_dir: Path,
     video_path: Path,
@@ -1545,6 +1587,8 @@ def visualize_selected_ids(
             _log(
                 f"Exported {n_mesh_exported} {export_mesh.upper()} mesh frames -> {mesh_export_dir}"
             )
+            if export_mesh == "obj" and len(selected_ids) == 1 and n_mesh_exported > 0:
+                _write_monocular_blender_companion(output_dir, payload, n_mesh_exported)
         else:
             _log(
                 "No meshes/ found for this selection; rerun sam3dinov3.py with --save-mesh "
@@ -1577,14 +1621,28 @@ def visualize_selected_ids(
     (output_dir / "sam3dinov3_selected_id_manifest.json").write_text(
         json.dumps(manifest, indent=2) + "\n", encoding="utf-8"
     )
-    blender_note = (
-        f"mesh_export={export_mesh} -> {mesh_export_dir} ({n_mesh_exported} frames)\n"
-        "Blender: Edit > Preferences > Add-ons > enable 'Mesh: Stop Motion OBJ', then\n"
-        "File > Import > Mesh Sequence, and point it at the meshes_obj/ (or meshes_ply/) folder.\n"
-        if mesh_export_dir is not None
-        else "mesh_export=none (no meshes/ in the source run; rerun sam3dinov3.py with "
-        "--save-mesh, then re-visualize with --export-mesh obj|ply for a Blender-ready sequence)\n"
-    )
+    if mesh_export_dir is not None and export_mesh == "obj" and len(selected_ids) == 1:
+        blender_note = (
+            f"mesh_export={export_mesh} -> {mesh_export_dir} ({n_mesh_exported} frames)\n"
+            "Blender: Frame C → Visualization → Animation Blender, and select this folder.\n"
+            "The companion *_blender_skeleton_viz.py maps camera-frame (+Y down) onto Blender\n"
+            "Z-up with (x, z, -y). X is unchanged, so anatomical left/right stay put.\n"
+            "Feet are not moved to Z=0; the camera origin and the metres of the jump stay.\n"
+            "Stop Motion OBJ loads meshes_obj/ raw and does not convert axes, so the person\n"
+            "stays on their side. Use Animation Blender / the companion script instead.\n"
+        )
+    elif mesh_export_dir is not None:
+        blender_note = (
+            f"mesh_export={export_mesh} -> {mesh_export_dir} ({n_mesh_exported} frames)\n"
+            "Blender: Frame C → Visualization → Animation Blender on a single-ID OBJ export\n"
+            "(the companion stands the mesh up). Stop Motion OBJ loads the raw sequence and\n"
+            "does not convert axes, so +Y stays down.\n"
+        )
+    else:
+        blender_note = (
+            "mesh_export=none (no meshes/ in the source run; rerun sam3dinov3.py with "
+            "--save-mesh, then re-visualize with --export-mesh obj|ply for a Blender-ready sequence)\n"
+        )
     ids_line = (
         f"selected_id={selected_ids[0]}\n"
         if len(selected_ids) == 1

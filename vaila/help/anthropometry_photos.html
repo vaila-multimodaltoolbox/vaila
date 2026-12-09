@@ -34,9 +34,9 @@
 </thead>
 <tbody>
 <tr><td><strong>Category</strong></td><td>Analysis / Anthropometry</td></tr>
-<tr><td><strong>File</strong></td><td><code>vaila/anthropometry_photos.py</code> (+ <code>anthropo_views.py</code>, <code>anthropo_mesh.py</code>, <code>anthropo_geometry.py</code>, <code>body_composition.py</code>, <code>body_regions.py</code>, <code>anthropometry_report.py</code>)</td></tr>
+<tr><td><strong>File</strong></td><td><code>vaila/anthropometry_photos.py</code> (+ <code>anthropo_views.py</code>, <code>anthropo_mesh.py</code>, <code>anthropo_geometry.py</code>, <code>anthropo_posture.py</code>, <code>body_composition.py</code>, <code>body_regions.py</code>, <code>anthropometry_report.py</code>)</td></tr>
 <tr><td><strong>Version</strong></td><td>0.4.19</td></tr>
-<tr><td><strong>Updated</strong></td><td>28 November 2026</td></tr>
+<tr><td><strong>Updated</strong></td><td>09 December 2026</td></tr>
 <tr><td><strong>Author</strong></td><td>Paulo Santiago</td></tr>
 <tr><td><strong>GUI</strong></td><td>Yes — Frame B → row 7 → <strong>Anthropometry</strong></td></tr>
 <tr><td><strong>CLI</strong></td><td>Yes</td></tr>
@@ -143,12 +143,13 @@ uv run --no-sync vaila/anthropometry_photos.py --input-dir DIR --reference DIR/r
 <tr><td>Waist, iliac crest / navel</td><td><em>t</em> = 0.80 (NHANES, Navy abdomen)</td></tr>
 <tr><td>Hip</td><td>maximum girth for <em>t</em> in 0.95–1.30 (buttocks)</td></tr>
 <tr><td>Neck</td><td>35 % of the way from the neck point to the ears, normal to that axis</td></tr>
-<tr><td>Mid-thigh, relaxed arm</td><td>midpoint of hip–knee, shoulder–elbow, normal to the segment</td></tr>
+<tr><td>Mid-thigh</td><td>midpoint of hip–knee, normal to the segment</td></tr>
+<tr><td>Relaxed arm</td><td>midpoint of acromion–elbow joint (ISAK mid-acromiale–radiale proxy), normal to the humerus axis</td></tr>
 <tr><td>Calf, forearm</td><td>maximum along the segment (15–55 % below the knee, 10–45 % below the elbow)</td></tr>
 <tr><td>Wrist</td><td>92 % of elbow–wrist (mesh only, confidence capped at low)</td></tr>
 </tbody>
 </table>
-<p><strong>Uncertainty</strong> combines four sources:</p>
+<p><strong>Uncertainty</strong> combines five sources:</p>
 <ul>
 <li>the mask edge (2 px on each side);
 </li>
@@ -156,7 +157,9 @@ uv run --no-sync vaila/anthropometry_photos.py --input-dir DIR --reference DIR/r
 </li>
 <li>the difference between views (frontal × posterior widths, left × right depths);
 </li>
-<li>for the mesh, the spread of the measurement over the per-photo meshes (at least 1.5 %).
+<li>for the mesh, the spread of the measurement over the per-photo meshes (at least 2.5 % when silhouette-refined, 3.5–4.5 % when unrefined) plus unobserved orthogonal axis aspect-ratio uncertainty when only one silhouette axis is seen;
+</li>
+<li>axial landmark-localization uncertainty (<code>|∂P/∂y| × 1 cm</code>) on fixed-fraction tapered sites.
 </li></ul>
 <p>Confidence is <strong>high</strong> for CV ≤ 2 %, <strong>medium</strong> for CV ≤ 5 % and <strong>low</strong> above that, one step lower with a serious flag.</p>
 <h2 id="body-composition">Body composition</h2>
@@ -210,7 +213,7 @@ uv run --no-sync vaila/anthropometry_photos.py --input-dir DIR --reference DIR/r
 <tr><th>Option</th><th>Meaning</th></tr>
 </thead>
 <tbody>
-<tr><td><code>--input-dir</code>, <code>--frontal</code>, <code>--lateral-left</code>, <code>--lateral-right</code>, <code>--posterior</code></td><td>photos</td></tr>
+<tr><td><code>--input-dir</code>, <code>--frontal</code>, <code>--frontal-relaxed</code>, <code>--lateral-left</code>, <code>--lateral-right</code>, <code>--posterior</code></td><td>photos (<code>--frontal-relaxed</code> optional relaxed-arms frontal view for postural screening; auto-detected from <code>*frontal_relaxed*</code> / <code>*frente_relaxada*</code>)</td></tr>
 <tr><td><code>--height-cm</code>, <code>--mass-kg</code>, <code>--age</code>, <code>--sex male/female</code>, <code>--subject-id</code></td><td>subject</td></tr>
 <tr><td><code>--depth-model</code></td><td><code>yolo26{n,s,m,l,x}-depth.pt</code> or a calibrated checkpoint (default <code>yolo26l-depth.pt</code>)</td></tr>
 <tr><td><code>--seg-model</code>, <code>--pose-model</code>, <code>--imgsz</code>, <code>--device</code></td><td>other models, depth input size (768), <code>auto</code> / <code>cpu</code> / <code>0</code></td></tr>
@@ -220,6 +223,7 @@ uv run --no-sync vaila/anthropometry_photos.py --input-dir DIR --reference DIR/r
 <tr><td><code>--subject-distance-m</code></td><td>measured camera-to-subject distance; rescales the depth maps</td></tr>
 <tr><td><code>--focal-px</code>, <code>--fov-deg</code></td><td>camera focal length (else the image diagonal is assumed); also passed to SAM 3D Body</td></tr>
 <tr><td><code>--scale-reference VIEW:x1,y1,x2,y2,cm</code></td><td>a known length in the person's plane; the report gives the scale error against it</td></tr>
+<tr><td><code>--vertical-reference VIEW:x1,y1,x2,y2</code></td><td>true-vertical plumb reference in <code>VIEW</code> to calibrate camera roll (otherwise absolute posture angles carry <code>vertical_uncalibrated</code>)</td></tr>
 <tr><td><code>--reference reference.toml</code></td><td>subject data, tape measures and lab composition (BIA/DXA); writes <code>validation.csv</code> (tape) and <code>reference_comparison.csv</code> (composition)</td></tr>
 <tr><td><code>--no-reference-anchor</code></td><td>DEXA-style regions from the photo estimate even when the reference has a measured % fat</td></tr>
 <tr><td><code>--include-volume</code></td><td>add the experimental volume method to the ensemble</td></tr>
@@ -238,8 +242,10 @@ uv run --no-sync vaila/anthropometry_photos.py --input-dir DIR --reference DIR/r
 <tr><th>File</th><th>Content</th></tr>
 </thead>
 <tbody>
-<tr><td><code>anthropometry_result.json</code></td><td>everything, schema <code>vaila.anthropometry_photos/1.0</code></td></tr>
+<tr><td><code>anthropometry_result.json</code></td><td>everything, schema <code>vaila.anthropometry_photos/1.0</code> (includes optional <code>&quot;posture&quot;</code> screening block)</td></tr>
 <tr><td><code>measurements.csv</code></td><td>id, labels (EN/PT), value, unit, uncertainty, confidence, method, mesh and silhouette values, flags</td></tr>
+<tr><td><code>posture.csv</code></td><td>Photogrammetric Postural Alignment Screening metrics and Static 3D CoM-to-BoS Projection</td></tr>
+<tr><td><code>overlay_posture_frontal.png</code>, <code>overlay_posture_lateral.png</code></td><td>postural overlays with calibrated grid, ankle plumb line, joint levels and dorsal contour</td></tr>
 <tr><td><code>body_composition.csv</code></td><td>every equation, the ensemble, fat and fat-free mass, indices</td></tr>
 <tr><td><code>quality_report.csv</code></td><td>every check of every photo, with messages in English and Portuguese</td></tr>
 <tr><td><code>validation.csv</code></td><td>with <code>--reference</code> and tape measures: estimate, tape value, error, error %, within the 95 % uncertainty</td></tr>
@@ -395,6 +401,8 @@ date = "2026-01-15"
 
 [tape_cm]            # tape measures, same ids as measurements.csv
 waist_circ_who = 82.0
+wrist_circ_r = 16.5
+wrist_circ_l = 16.5
 
 [composition]        # lab body composition
 method = "BIA"
@@ -404,7 +412,9 @@ fat_mass_kg = 10.8         # optional
 fat_free_mass_kg = 61.2    # optional
 bmi_kg_m2 = 22.72          # optional, checked
 ffmi_kg_m2 = 19.32         # optional, checked
-body_fat_sd_pct = 3.5      # optional: SD of the reference method</code></pre>
+body_fat_sd_pct = 3.5      # optional: SD of the reference method
+visceral_fat_level = 4.0   # optional (BIA)
+skeletal_muscle_pct = 40.0 # optional (BIA)</code></pre>
 <p>What the run does with it:</p>
 <ul>
 <li><strong>Subject data.</strong> Sex, age, mass and height used are compared with <code>[subject]</code>; a difference beyond 1 cm, 1 kg or 1 year is a warning (the reference was measured, the typed value may be wrong). In the window, <strong>Load reference...</strong> fills the subject fields from the file.
@@ -419,6 +429,14 @@ body_fat_sd_pct = 3.5      # optional: SD of the reference method</code></pre>
 </li></ul>
 <p>The equations and the ensemble are not changed by a reference: one person does not calibrate the method. To correct the girths, add tape measures or retake the photos in tight clothing. The reference date is shown because a lab test weeks away from the photos can differ by itself.</p>
 <p>The body volume reported in <code>measurements.csv</code> and used by the regions is the volume of the mannequin stretched to the reported girths; the plain mesh volume is kept in its <code>sources</code>.</p>
+<h2 id="postural-screening">Photogrammetric Postural Alignment Screening</h2>
+<p><code>vaila/anthropo_posture.py</code> adds static <strong>Photogrammetric Postural Alignment Screening</strong> and <strong>Static 3D CoM-to-BoS Projection (static balance proxy)</strong> reusing only the existing COCO-17 keypoints, 2D silhouettes, and standing 3D MHR mesh:</p>
+<ul>
+<li><strong>Terminology &amp; boundaries:</strong> this is <strong>not</strong> clinical posturography or stabilometry (which require force-plate centre-of-pressure time series). Unreliable markerless variables — sagittal pelvic tilt (ASIS–PSIS), radiological Cobb angle, and rearfoot varus/valgus — are excluded.</li>
+<li><strong>Frontal / Posterior (+ = anatomical Left higher / shifted Left):</strong> <code>head_tilt_deg</code>, <code>shoulder_level_deg</code>, <code>shoulder_diff_cm</code>, <code>pelvic_obliquity_deg</code>, <code>hip_diff_cm</code>, roll-invariant <code>shoulder_vs_pelvis_deg</code>, <code>trunk_lateral_shift_cm</code>, <code>trunk_lateral_lean_deg</code>, <code>knee_fppa_l_deg</code>, <code>knee_fppa_r_deg</code> (+ medial / valgus tendency).</li>
+<li><strong>Sagittal (+ = Anterior):</strong> <code>head_protraction_deg</code> (ear–shoulder proxy; does not replace palpated C7 CVA), Kendall ankle plumb offsets (<code>plumb_ear_ap_cm</code>, <code>plumb_shoulder_ap_cm</code>, <code>plumb_hip_ap_cm</code>, <code>plumb_knee_ap_cm</code>), <code>knee_sagittal_l_deg</code> / <code>knee_sagittal_r_deg</code>, and Flexicurve dorsal curvature indices (<code>thoracic_kyphosis_index</code>, <code>lumbar_lordosis_index</code>).</li>
+<li><strong>Static 3D CoM-to-BoS Projection (when mesh != none):</strong> <code>com_bos_ap_cm</code>, <code>com_bos_ml_cm</code>, and <code>com_within_bos</code> projecting the exact volumetric CoM of the standing 3D mesh onto the plantar contact convex hull.</li>
+</ul>
 <h2 id="limitations">Limitations</h2>
 <ul>
 <li><strong>Clothing.</strong> Loose clothes are part of the silhouette: the hip and thigh corrections are limited and flagged, but the waist of a loose shirt is still the shirt's.

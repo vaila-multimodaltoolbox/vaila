@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # bin/setup_pyproject.sh
-# Updated: 16 November 2026; Version: 0.4.19.
+# Updated: 09 December 2026; Version: 0.4.19.
 #
 # Unified interactive bootstrap for vailá: detects OS/arch/NVIDIA, picks the
 # PyTorch dependency group (`cpu` or `cuda`) and the optional extras, then runs
@@ -32,7 +32,7 @@
 # Flags:
 #   --target=auto|cpu|cuda|cuda129 (default: auto; legacy names linux-cuda, win-cuda,
 #                              macos and gpu are still accepted)
-#   --extras=a,b,c     Comma-separated extras (sam, fifa, sapiens, upscaler, dev)
+#   --extras=a,b,c     Comma-separated extras (sam, fifa, sapiens, opensim, upscaler, dev)
 #   --non-interactive  Do not prompt; use detected/given values
 #   --yes, -y          Accept all suggested defaults (interactive but no prompts)
 #   --lock             Re-run `uv lock` before syncing (normally unnecessary)
@@ -195,6 +195,7 @@ detect_installed_extras() {
         if "$py" -c "import sam3" 2>/dev/null; then detected+=" sam"; fi
         if "$py" -c "import sapiens" 2>/dev/null; then detected+=" sapiens"; fi
         if "$py" -c "import pytorch_lightning" 2>/dev/null; then detected+=" fifa"; fi
+        if "$py" -c "import opensim" 2>/dev/null; then detected+=" opensim"; fi
         if "$py" -c "import diffusers" 2>/dev/null; then detected+=" upscaler"; fi
         if "$py" -c "import pytest" 2>/dev/null; then detected+=" dev"; fi
     fi
@@ -268,7 +269,7 @@ fi
 # ---------- extras selection ----------
 # Everything defined in [project.optional-dependencies]; identical on every
 # platform, because there is only one pyproject.toml.
-AVAILABLE_EXTRAS="sam fifa sapiens upscaler dev"
+AVAILABLE_EXTRAS="sam fifa sapiens opensim upscaler dev"
 
 if [[ "$EXTRAS_CLI" == "all" ]]; then
     EXTRAS="$AVAILABLE_EXTRAS"
@@ -282,6 +283,7 @@ else
     echo "  sam      = SAM 3 video segmentation (sam3==0.1.3; CUDA at runtime)"
     echo "  fifa     = FIFA Skeletal Tracking Light (pytorch-lightning, timm, ...)"
     echo "  sapiens  = Sapiens2 Pose (transformers + safetensors; CUDA; then bash bin/setup_sapiens2.sh)"
+    echo "  opensim  = OpenSim 4.6 Scale + IK for SAM4Dcap Twin (CPU; then bash bin/setup_sam4dcap.sh)"
     echo "  upscaler = diffusers (image upscaling)"
     echo "  dev      = ruff, ty, pytest (developer tooling)"
     read -r -p "Extras to install [default: '$SUGGESTED_EXTRAS']: " user_extras

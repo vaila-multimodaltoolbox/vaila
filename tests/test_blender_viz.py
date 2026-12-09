@@ -286,3 +286,61 @@ def test_cli_mirror_is_copy_pasteable():
         "uv run python -m vaila.blender_viz -i /runs/vaila_rec3d_1 "
         "--blender /snap/bin/blender --regenerate --background"
     )
+
+
+def _write_camera_mhr70(path: Path, *, y_down: bool) -> None:
+    """Nose p0 and ankles p13/p14. y_down matches a camera-frame jump."""
+    if y_down:
+        nose_y, ankle_y, nose_z, ankle_z = -1.02, -0.12, 8.8, 9.4
+    else:
+        nose_y, ankle_y, nose_z, ankle_z = 1.70, 0.08, 1.60, 0.05
+    lines = ["frame,p0_x,p0_y,p0_z,p13_x,p13_y,p13_z,p14_x,p14_y,p14_z"]
+    for frame in range(4):
+        lines.append(
+            f"{frame},0.1,{nose_y},{nose_z},0.2,{ankle_y},{ankle_z},-0.2,{ankle_y},{ankle_z}"
+        )
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+def test_camera_readme_turns_monocular_correction_on(tmp_path):
+    (tmp_path / "README_sam3dinov3_selected_id.txt").write_text(
+        "Camera-frame mono (+Y down) is not L/R swapped.\n",
+        encoding="utf-8",
+    )
+    assert blender_viz.camera_frame_needs_monocular_correction(tmp_path) is True
+
+
+def test_lab_align_readme_turns_monocular_correction_off(tmp_path):
+    (tmp_path / "README_monocular_dlt_align.txt").write_text(
+        "Aligned to the lab. Camera-frame mono (+Y down) was the source.\n",
+        encoding="utf-8",
+    )
+    _write_camera_mhr70(tmp_path / "trial_mhr70_rec3d.csv", y_down=True)
+    assert blender_viz.camera_frame_needs_monocular_correction(tmp_path) is False
+
+
+def test_mhr70_csv_detects_y_down_without_a_readme(tmp_path):
+    _write_camera_mhr70(tmp_path / "trial_mhr70_3d.csv", y_down=True)
+    assert blender_viz.camera_frame_needs_monocular_correction(tmp_path) is True
+    lab = tmp_path / "lab"
+    lab.mkdir()
+    _write_camera_mhr70(lab / "trial_mhr70_rec3d.csv", y_down=False)
+    assert blender_viz.camera_frame_needs_monocular_correction(lab) is False
+
+
+def test_stale_camera_companion_is_regenerated_before_launch(tmp_path):
+    (tmp_path / "README_sam3dinov3_selected_id.txt").write_text(
+        "Camera-frame mono (+Y down).\n",
+        encoding="utf-8",
+    )
+    _write_camera_mhr70(tmp_path / "clip_id_00_markers.csv", y_down=True)
+    stale = tmp_path / "clip_id_00_markers_blender_skeleton_viz.py"
+    stale.write_text("# raw camera frame, no axis fix\n", encoding="utf-8")
+    resolved = blender_viz.resolve_companion_script(tmp_path)
+    assert resolved is not None
+    text = Path(resolved).read_text(encoding="utf-8")
+    assert "AXIS_CORRECTION = 'monocular_y_down'" in text
+    # Selecting the script file itself takes the same path.
+    stale.write_text("# raw again\n", encoding="utf-8")
+    resolved_file = blender_viz.resolve_companion_script(stale)
+    assert "AXIS_CORRECTION = 'monocular_y_down'" in Path(resolved_file).read_text(encoding="utf-8")

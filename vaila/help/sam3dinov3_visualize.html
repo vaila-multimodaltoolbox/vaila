@@ -3,7 +3,7 @@
 <head><meta charset="utf-8"><title>SAM3+DINOv3 3D — Visualize selected ID(s)</title></head>
 <body>
 <h1>SAM3+DINOv3 3D — Visualize selected ID(s)</h1>
-<p><strong>Version:</strong> 0.4.10 &nbsp; <strong>Updated:</strong> 2026-10-19</p>
+<p><strong>Version:</strong> 0.4.19 &nbsp; <strong>Updated:</strong> 2026-12-09</p>
 <p>This CPU-only tool rerenders an existing <code>processed_sam3dinov3_*</code> (SAM3+DINOv3 3D / SAM 3D Body) result. It does not load SAM3 or SAM 3D Body weights. Select one or more people, draw each SAM contour, bounding box, ID and reprojected MHR70 skeleton on one composite overlay, and write filtered keypoint/camera/contour/predictions artifacts (and a filtered per-frame mesh, when the source run has <code>meshes/</code>).</p>
 <h2>Overlay style (v0.3.96)</h2>
 <ol>
@@ -30,11 +30,8 @@
   --export-mesh obj   # or: --export-mesh ply (smaller, binary)</pre>
 <p>This writes <code>meshes_obj/frame_NNNNNN.obj</code> (or <code>meshes_ply/frame_NNNNNN.ply</code>) — one complete mesh file per frame, sharing the MHR topology recorded in <code>mesh_faces.npy</code>.</p>
 <p><strong>To view it in Blender:</strong></p>
-<ol>
-  <li><code>Edit &gt; Preferences &gt; Add-ons</code>, enable the built-in <strong>"Mesh: Stop Motion OBJ"</strong> add-on (ships with Blender, no download needed).</li>
-  <li><code>File &gt; Import &gt; Mesh Sequence</code>, then point it at the <code>meshes_obj/</code> (or <code>meshes_ply/</code>) folder.</li>
-  <li>Blender creates one object that swaps its mesh data every frame — press play to see the body move.</li>
-</ol>
+<p>Open <i>vailá</i> → Frame C → Visualization → <strong>Animation Blender</strong> and select this folder. A single-ID <code>--export-mesh obj</code> writes <code>*_blender_skeleton_viz.py</code> next to <code>meshes_obj/</code>. That companion maps the camera frame (+Y down, Z depth) onto Blender Z-up with <code>(x, z, −y)</code>. X is unchanged, so left and right stay put, and the feet are not snapped to Z = 0.</p>
+<p>Stop Motion OBJ loads <code>meshes_obj/</code> raw and does not convert axes, so the person stays on their side. Use Animation Blender / the companion script instead.</p>
 <p><strong>Note:</strong> <code>sam3sapiens2_visualize.py</code> (SAM3+Sapiens2, 2D/3D <strong>keypoints only</strong>) has no surface mesh — Sapiens2 does not regress a body mesh, only joints — so mesh export only applies to the SAM3+DINOv3 3D pipeline. If you only need a skeleton in Blender, drive an Empty/Armature per joint from the <code>*_id_NN_mhr70_rec3d.csv</code> (or the Sapiens2 equivalent) instead.</p>
 <p>If the source run has no <code>meshes/</code> (the common case — mesh export is off by default in <code>sam3dinov3.py</code> because it is large, ~220 KB/person/frame), <code>--export-mesh</code> logs a warning and skips silently; rerun <code>sam3dinov3.py</code> with <code>--save-mesh</code> first.</p>
 <h2>CLI</h2>

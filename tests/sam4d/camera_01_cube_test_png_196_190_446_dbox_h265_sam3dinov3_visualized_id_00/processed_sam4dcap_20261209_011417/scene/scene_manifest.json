@@ -1,0 +1,13 @@
+{
+  "schema": "vaila_sam4dcap_scene_v1",
+  "frame": "vaila lab, metres, +Z up (p_lab = R_LAB_TO_OPENSIM.T @ p_opensim)",
+  "n_frames": 257,
+  "c3d": "/home/preto/data/vaila/tests/sam4d/camera_01_cube_test_png_196_190_446_dbox_h265_sam3dinov3_visualized_id_00/processed_sam4dcap_20261209_011417/scene/camera_01_cube_test_png_196_190_446_dbox_h265_id_00_opencap43_twin.c3d",
+  "mkvis3d_skeleton": "/home/preto/data/vaila/tests/sam4d/camera_01_cube_test_png_196_190_446_dbox_h265_sam3dinov3_visualized_id_00/processed_sam4dcap_20261209_011417/scene/camera_01_cube_test_png_196_190_446_dbox_h265_id_00_opencap43_twin_skeleton.json",
+  "mkvis3d_template": "opensim_twin_opencap43",
+  "n_labels": 166,
+  "blender_script": "/home/preto/data/vaila/tests/sam4d/camera_01_cube_test_png_196_190_446_dbox_h265_sam3dinov3_visualized_id_00/processed_sam4dcap_20261209_011417/scene/opensim_twin_blender.py",
+  "blender_npz": "/home/preto/data/vaila/tests/sam4d/camera_01_cube_test_png_196_190_446_dbox_h265_sam3dinov3_visualized_id_00/processed_sam4dcap_20261209_011417/scene/blender_scene.npz",
+  "surface_frames": 257,
+  "ik_error_mean_m": 0.010325225013270694
+}

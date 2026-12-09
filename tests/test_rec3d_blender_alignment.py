@@ -28,12 +28,14 @@ try:
     from vaila.rec3d import (
         blender_scene_fps,
         generate_blender_companion_script,
+        monocular_camera_to_blender,
         save_rec3d_as_bvh,
     )
 except ImportError:  # standalone execution
     from rec3d import (  # ty: ignore[unresolved-import]
         blender_scene_fps,
         generate_blender_companion_script,
+        monocular_camera_to_blender,
         save_rec3d_as_bvh,
     )
 
@@ -139,6 +141,71 @@ def test_companion_script_finds_its_files_after_the_run_folder_moves(tmp_path):
     assert resolve(str(original / "meshes_obj"), "meshes_obj", is_dir=True) == str(
         moved / "meshes_obj"
     )
+
+
+def test_monocular_camera_to_blender_keeps_x_and_stands_the_head_up():
+    """(x, y_down, z_depth) -> (x, z, -y). +X is unchanged, so L/R stays."""
+    assert monocular_camera_to_blender(1, 2, 3) == (1.0, 3.0, -2.0)
+    assert monocular_camera_to_blender(-4.0, 9.0, 1.0)[0] == -4.0
+    # Nose above the ankle after the map: camera Y is down, Blender Z is up.
+    nose = monocular_camera_to_blender(0.10, -1.024, 8.84)
+    ankle = monocular_camera_to_blender(0.20, -0.216, 9.55)
+    assert nose[0] == pytest.approx(0.10)
+    assert nose[2] > ankle[2]
+    # Right-handed: det of the map is +1, not a mirror.
+    matrix = np.array(
+        [
+            monocular_camera_to_blender(1, 0, 0),
+            monocular_camera_to_blender(0, 1, 0),
+            monocular_camera_to_blender(0, 0, 1),
+        ]
+    ).T
+    assert np.linalg.det(matrix) == pytest.approx(1.0)
+
+
+def test_monocular_companion_script_corrects_axes_and_parses(tmp_path):
+    import ast
+
+    script_path = generate_blender_companion_script(
+        str(tmp_path),
+        "rec3d_test",
+        skeleton_json_path=None,
+        point_rate=120.0,
+        n_frames=40,
+        mesh_dir="meshes_obj",
+        axis_correction="monocular_y_down",
+    )
+    text = Path(script_path).read_text(encoding="utf-8")
+    ast.parse(text)
+    assert "AXIS_CORRECTION = 'monocular_y_down'" in text
+    assert "coords.extend((x, z, -y))" in text
+    assert "rotation_euler = (3.141592653589793, 0.0, 0.0)" in text
+    assert "def _stand_camera_bvh_upright(" in text
+
+
+def test_default_companion_script_has_no_monocular_correction(tmp_path):
+    script_path = generate_blender_companion_script(
+        str(tmp_path),
+        "rec3d_test",
+        skeleton_json_path=None,
+        point_rate=120.0,
+        n_frames=40,
+        mesh_dir="meshes_obj",
+    )
+    text = Path(script_path).read_text(encoding="utf-8")
+    assert "monocular_y_down" not in text
+    assert "coords.extend((x, y, z))" in text
+
+
+def test_companion_script_rejects_an_unknown_axis_correction(tmp_path):
+    with pytest.raises(ValueError, match="axis_correction"):
+        generate_blender_companion_script(
+            str(tmp_path),
+            "rec3d_test",
+            point_rate=120.0,
+            n_frames=4,
+            axis_correction="swap_yz",
+        )
 
 
 def test_companion_script_is_valid_python(tmp_path):

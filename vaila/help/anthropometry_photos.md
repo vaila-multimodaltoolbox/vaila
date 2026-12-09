@@ -5,9 +5,9 @@
 | Field | Value |
 |-------|--------|
 | **Category** | Analysis / Anthropometry |
-| **File** | `vaila/anthropometry_photos.py` (+ `anthropo_views.py`, `anthropo_mesh.py`, `anthropo_geometry.py`, `body_composition.py`, `body_regions.py`, `anthropometry_report.py`) |
+| **File** | `vaila/anthropometry_photos.py` (+ `anthropo_views.py`, `anthropo_mesh.py`, `anthropo_geometry.py`, `anthropo_posture.py`, `body_composition.py`, `body_regions.py`, `anthropometry_report.py`) |
 | **Version** | 0.4.19 |
-| **Updated** | 28 November 2026 |
+| **Updated** | 09 December 2026 |
 | **Author** | Paulo Santiago |
 | **GUI** | Yes — Frame B → row 7 → **Anthropometry** |
 | **CLI** | Yes |
@@ -145,16 +145,18 @@ Trunk levels are fractions *t* between the shoulder-joint line (*t* = 0) and the
 | Waist, iliac crest / navel | *t* = 0.80 (NHANES, Navy abdomen) |
 | Hip | maximum girth for *t* in 0.95–1.30 (buttocks) |
 | Neck | 35 % of the way from the neck point to the ears, normal to that axis |
-| Mid-thigh, relaxed arm | midpoint of hip–knee, shoulder–elbow, normal to the segment |
+| Mid-thigh | midpoint of hip–knee, normal to the segment |
+| Relaxed arm | midpoint of acromion–elbow joint (ISAK mid-acromiale–radiale proxy), normal to the humerus axis |
 | Calf, forearm | maximum along the segment (15–55 % below the knee, 10–45 % below the elbow) |
 | Wrist | 92 % of elbow–wrist (mesh only, confidence capped at low) |
 
-**Uncertainty** combines four sources:
+**Uncertainty** combines five sources:
 
 - the mask edge (2 px on each side);
 - the scale fit;
 - the difference between views (frontal × posterior widths, left × right depths);
-- for the mesh, the spread of the measurement over the per-photo meshes (at least 1.5 %).
+- for the mesh, the spread of the measurement over the per-photo meshes (at least 2.5 % when silhouette-refined, 3.5–4.5 % when unrefined) plus unobserved orthogonal axis aspect-ratio uncertainty when only one silhouette axis is seen;
+- axial landmark-localization uncertainty (`|∂P/∂y| × 1 cm`) on fixed-fraction tapered sites.
 
 Confidence is **high** for CV ≤ 2 %, **medium** for CV ≤ 5 % and **low** above that, one step
 lower with a serious flag.
@@ -206,7 +208,7 @@ every report.
 
 | Option | Meaning |
 |---|---|
-| `--input-dir`, `--frontal`, `--lateral-left`, `--lateral-right`, `--posterior` | photos |
+| `--input-dir`, `--frontal`, `--frontal-relaxed`, `--lateral-left`, `--lateral-right`, `--posterior` | photos (`--frontal-relaxed` optional relaxed-arms frontal view for postural screening; auto-detected from `*frontal_relaxed*` / `*frente_relaxada*`) |
 | `--height-cm`, `--mass-kg`, `--age`, `--sex male/female`, `--subject-id` | subject |
 | `--depth-model` | `yolo26{n,s,m,l,x}-depth.pt` or a calibrated checkpoint (default `yolo26l-depth.pt`) |
 | `--seg-model`, `--pose-model`, `--imgsz`, `--device` | other models, depth input size (768), `auto` / `cpu` / `0` |
@@ -216,6 +218,7 @@ every report.
 | `--subject-distance-m` | measured camera-to-subject distance; rescales the depth maps |
 | `--focal-px`, `--fov-deg` | camera focal length (else the image diagonal is assumed); also passed to SAM 3D Body |
 | `--scale-reference VIEW:x1,y1,x2,y2,cm` | a known length in the person's plane; the report gives the scale error against it |
+| `--vertical-reference VIEW:x1,y1,x2,y2` | true-vertical plumb reference in `VIEW` to calibrate camera roll (otherwise absolute posture angles carry `vertical_uncalibrated`) |
 | `--reference reference.toml` | subject data, tape measures and lab composition (BIA/DXA); writes `validation.csv` (tape) and `reference_comparison.csv` (composition) |
 | `--no-reference-anchor` | DEXA-style regions from the photo estimate even when the reference has a measured % fat |
 | `--include-volume` | add the experimental volume method to the ensemble |
@@ -233,8 +236,10 @@ SAM 3D Body needs the `fifa` extra and the gated weights: `bash bin/setup_fifa_s
 
 | File | Content |
 |---|---|
-| `anthropometry_result.json` | everything, schema `vaila.anthropometry_photos/1.0` |
+| `anthropometry_result.json` | everything, schema `vaila.anthropometry_photos/1.0` (includes optional `"posture"` screening block) |
 | `measurements.csv` | id, labels (EN/PT), value, unit, uncertainty, confidence, method, mesh and silhouette values, flags |
+| `posture.csv` | Photogrammetric Postural Alignment Screening metrics and Static 3D CoM-to-BoS Projection |
+| `overlay_posture_frontal.png`, `overlay_posture_lateral.png` | postural overlays with calibrated grid, ankle plumb line, joint levels and dorsal contour |
 | `body_composition.csv` | every equation, the ensemble, fat and fat-free mass, indices |
 | `quality_report.csv` | every check of every photo, with messages in English and Portuguese |
 | `validation.csv` | with `--reference` and tape measures: estimate, tape value, error, error %, within the 95 % uncertainty |
@@ -246,6 +251,16 @@ SAM 3D Body needs the `fifa` extra and the gated weights: `bash bin/setup_fifa_s
 | `summary.png`, `run_config.toml`, `README.txt` | one-page figure, exact settings, file guide |
 | `relatorio_pt.html`, `report_en.html` | teaching report, Portuguese / English (self-contained, works offline, prints to PDF) |
 | `body_3d.html` | interactive 3D mannequin with the numbered tape paths and bars (needs the mesh) |
+
+## Photogrammetric Postural Alignment Screening
+
+`vaila/anthropo_posture.py` adds static **Photogrammetric Postural Alignment Screening** and **Static 3D CoM-to-BoS Projection (static balance proxy)** reusing only the existing COCO-17 keypoints, 2D silhouettes, and standing 3D MHR mesh:
+
+- **Terminology & boundaries**: this is **not** clinical posturography or stabilometry (which require force-plate centre-of-pressure time series). Unreliable markerless variables from clothed photos — sagittal pelvic tilt (ASIS–PSIS), radiological Cobb angle, and rearfoot varus/valgus — are intentionally excluded.
+- **Frontal / Posterior (`+` = anatomical Left higher or shifted Left)**: `head_tilt_deg`, `shoulder_level_deg`, `shoulder_diff_cm`, `pelvic_obliquity_deg`, `hip_diff_cm`, roll-invariant `shoulder_vs_pelvis_deg`, `trunk_lateral_shift_cm`, `trunk_lateral_lean_deg`, `knee_fppa_l_deg`, `knee_fppa_r_deg` (`+` medial / valgus tendency).
+- **Sagittal (`+` = Anterior)**: `head_protraction_deg` (ear–shoulder proxy; does not replace palpated C7 CVA), Kendall ankle plumb offsets (`plumb_ear_ap_cm`, `plumb_shoulder_ap_cm`, `plumb_hip_ap_cm`, `plumb_knee_ap_cm`), `knee_sagittal_l_deg` / `knee_sagittal_r_deg` (`+` flexion / `-` recurvatum), and Flexicurve dorsal curvature indices (`thoracic_kyphosis_index`, `lumbar_lordosis_index`, cross-checked against the 3D spinal midline and downgraded when loose clothing, hair, or arm overlap affects the dorsum).
+- **Static 3D CoM-to-BoS Projection (when mesh != none)**: `com_bos_ap_cm`, `com_bos_ml_cm`, and `com_within_bos` projecting the exact signed-tetrahedron volumetric CoM of the standing 3D mesh onto the plantar contact convex hull.
+- **Protocol controls**: without `--vertical-reference`, absolute angles and plumb offsets carry `vertical_uncalibrated` while `shoulder_vs_pelvis_deg` remains strictly roll-invariant; A-pose shoulder abduction (≥ 20°) flags `a_pose_abduction` on shoulder elevation unless `--frontal-relaxed` (`*frontal_relaxed*` / `*frente_relaxada*`) is supplied.
 | `body_3d_views.png` | front, left side, back and three-quarter renders of the mannequin, for print |
 | `mesh/measurement_geometry.json`, `mesh/measurement_loops.obj` | where every measure lies on the body (cm): tape loops, bars, joints, the body part of every vertex, the A/G levels; the OBJ opens in Blender or MeshLab |
 | `mesh/subject_neutral.obj` (+ `.mtl`, `subject_texture.jpg`), `mesh/subject_standing.obj` | the subject's own mannequin: stretched to the reported girths, with the photo texture (opens textured in Blender / MeshLab) |
@@ -397,6 +412,8 @@ date = "2026-01-15"
 
 [tape_cm]            # tape measures, same ids as measurements.csv
 waist_circ_who = 82.0
+wrist_circ_r = 16.5
+wrist_circ_l = 16.5
 
 [composition]        # lab body composition
 method = "BIA"
@@ -407,6 +424,8 @@ fat_free_mass_kg = 61.2    # optional
 bmi_kg_m2 = 22.72          # optional, checked
 ffmi_kg_m2 = 19.32         # optional, checked
 body_fat_sd_pct = 3.5      # optional: SD of the reference method
+visceral_fat_level = 4.0   # optional (BIA)
+skeletal_muscle_pct = 40.0 # optional (BIA)
 ```
 
 What the run does with it:

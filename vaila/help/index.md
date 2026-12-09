@@ -8,7 +8,7 @@
 
 [Project documentation](../../docs/index.md) · [GitHub](https://github.com/vaila-multimodaltoolbox/vaila) · [README](../../README.md)
 
-**Documented topics:** 149 | **Categories:** 7 | **Generated on:** 07/12/2026 (v0.4.19)
+**Documented topics:** 150 | **Categories:** 7 | **Generated on:** 09/12/2026 (v0.4.19)
 
 This page lists every help topic under `vaila/help/` with links to HTML and Markdown.
 
@@ -120,7 +120,7 @@ This page lists every help topic under `vaila/help/` with links to HTML and Mark
 - **yolov26track** — This script performs object detection and tracking on video files using the YOLO model v26 (latest version), with integrated pose estimation capabilities. It...
   - [HTML](yolov26track.html) · [Markdown](yolov26track.md)
 
-## Processing (25)
+## Processing (26)
 
 - **chessboard_calib** — Calibrates one or several cameras from chessboard videos (one video per camera, same session) and exports what vailá needs for 3D reconstruction. One video i...
   - [HTML](chessboard_calib.html) · [Markdown](chessboard_calib.md)
@@ -170,6 +170,8 @@ This page lists every help topic under `vaila/help/` with links to HTML and Mark
   - [HTML](rec3d_one_dlt3d.html) · [Markdown](rec3d_one_dlt3d.md)
 - **reid_markers** — Marker Re-identification Tool - reid_markers.py
   - [HTML](reid_markers.html) · [Markdown](reid_markers.md)
+- **sam4dcap_twin** — Turns a 3D run that already exists on disk into a musculoskeletal digital twin in OpenSim
+  - [HTML](sam4dcap_twin.html) · [Markdown](sam4dcap_twin.md)
 - **yolo_depth3d** — Monocular 3D from one video in vailá: 2D keypoints, the metric depth map of the
   - [HTML](yolo_depth3d.html) · [Markdown](yolo_depth3d.md)
 
@@ -299,7 +301,7 @@ This page lists every help topic under `vaila/help/` with links to HTML and Mark
 
 ## Visualization (7)
 
-- **blender_viz** — Opens a rec3d reconstruction in Blender with the animation already imported and the scene already configured. It replaces the manual routine of launching Ble...
+- **blender_viz** — Opens a rec3d run or a Visualize ID folder in Blender. Camera-frame meshes (+Y down) stand up on Z; a lab DLT run stays as written.
   - [HTML](blender_viz.html) · [Markdown](blender_viz.md)
 - **plotting** — This Python script provides tools for visualizing orthonormal bases in 3D using both matplotlib and plotly. It is particularly useful for visualizing biomech...
   - [HTML](plotting.html) · [Markdown](plotting.md)

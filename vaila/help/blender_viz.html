@@ -30,8 +30,8 @@
             <h3>Module information</h3>
             <p><strong>Category:</strong> Visualization</p>
             <p><strong>File:</strong> vaila/blender_viz.py</p>
-            <p><strong>Version:</strong> 0.3.99</p>
-            <p><strong>Updated:</strong> 05 August 2026</p>
+            <p><strong>Version:</strong> 0.4.19</p>
+            <p><strong>Updated:</strong> 09 December 2026</p>
             <p><strong>Author:</strong> Paulo Santiago</p>
             <p><strong>GUI:</strong> Yes — Frame C &rarr; Visualization &rarr; <strong>Animation Blender</strong> (<code>C_C_r4_c1</code>)
                &nbsp; <strong>CLI:</strong> Yes — <code>uv run python -m vaila.blender_viz -i RUN_DIR</code></p>
@@ -46,8 +46,9 @@
         <table>
             <tr><th>Selection</th><th>Behaviour</th></tr>
             <tr><td>A <em>rec3d</em> run directory</td><td>Uses the newest <code>*_blender_skeleton_viz.py</code> inside it.</td></tr>
+            <tr><td>A SAM3+DINOv3 <strong>Visualize ID</strong> folder (<code>*_visualized_id_*</code>)</td><td>Same button. A camera-frame mesh (+Y down) is stood up on Blender Z before launch.</td></tr>
             <tr><td>A run directory with <strong>no</strong> script</td><td>Rebuilds one from the run's own files (see below).</td></tr>
-            <tr><td>The <code>*_blender_skeleton_viz.py</code> file itself</td><td>Uses it directly.</td></tr>
+            <tr><td>The <code>*_blender_skeleton_viz.py</code> file itself</td><td>Uses it directly. A stale camera-frame script is rebuilt first.</td></tr>
         </table>
 
         <h3>Rebuilding a missing script</h3>
@@ -92,6 +93,12 @@ uv run python -m vaila.blender_viz -i RUN_DIR --blender /snap/bin/blender
 # Headless: verify the scene without opening a window (exits when done)
 uv run python -m vaila.blender_viz -i RUN_DIR --background</code></pre>
         <p>Running with no <code>-i</code> opens the GUI dialogs. The GUI prints the equivalent CLI on launch with the <code>&gt;&gt;</code> prefix, so any run can be repeated headlessly.</p>
+
+        <h2>Camera-frame meshes (+Y down)</h2>
+        <p>SAM3+DINOv3 Visualize ID writes metres in the camera frame: X right, <strong>+Y down</strong>, Z depth. Blender's ground is the XY plane and its vertical is Z, so that mesh lands on its side.</p>
+        <p>Animation Blender detects that frame (the folder README says <code>Camera-frame mono (+Y down)</code>, or the MHR70 ankles sit in +Y relative to the nose while the head is not above the feet on Z) and regenerates the companion before opening Blender. The companion rotates each vertex with <code>(x, y, z) → (x, z, −y)</code> — the same right-handed map as the mkvis3d <code>monocular_vaila</code> preset. X is unchanged, so anatomical left and right stay put. The feet are not moved to Z = 0; the camera origin and the metres of the motion stay.</p>
+        <p>A folder written by <code>monocular_dlt_align</code> or <code>monocular_planar_align</code> is already Z-up. Those runs keep the raw mesh and the BVH that Blender's importer already stands up. A companion that already contains <code>AXIS_CORRECTION = 'monocular_y_down'</code> is not rewritten.</p>
+        <p>Stop Motion OBJ loads <code>meshes_obj/</code> as written and does not convert axes. Use this button, or run the companion script, for the upright view.</p>
 
         <h2>Notes</h2>
         <ul>

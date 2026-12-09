@@ -1,0 +1,440 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>vailá - sam4dcap_twin</title>
+    <style>
+        body { font-family: Arial, sans-serif; margin: 40px; line-height: 1.6; background: #f8f9fa; color: #212529; }
+        .container { max-width: 860px; margin: 0 auto; background: #fff; padding: 32px; border-radius: 8px; box-shadow: 0 1px 4px rgba(0,0,0,0.08); }
+        h1 { color: #212529; border-bottom: 2px solid #333; padding-bottom: 10px; }
+        h2 { color: #212529; margin-top: 28px; }
+        h3 { color: #212529; margin-top: 18px; }
+        .module-info { background: #e9ecef; padding: 14px 18px; border-radius: 6px; margin: 20px 0; }
+        .module-info p { margin: 6px 0; }
+        table { border-collapse: collapse; width: 100%; margin: 12px 0; font-size: 0.95em; }
+        th, td { border: 1px solid #dee2e6; padding: 10px 12px; text-align: left; }
+        th { background: #e9ecef; }
+        code { background: #e9ecef; padding: 2px 6px; border-radius: 4px; }
+        pre { background: #f1f3f5; padding: 14px; border-radius: 6px; overflow-x: auto; }
+        pre code { background: none; padding: 0; }
+        ul { margin: 10px 0; padding-left: 24px; }
+        .note { background: #fff3cd; border-left: 4px solid #ffc107; padding: 12px 16px; margin: 16px 0; border-radius: 4px; }
+        .footer { margin-top: 36px; padding-top: 20px; border-top: 1px solid #dee2e6; color: #495057; font-size: 0.9em; }
+        .footer a { color: #0d6efd; }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <h1><i>vailá</i> - sam4dcap_twin</h1>
+
+        <div class="module-info">
+            <h3>Module information</h3>
+            <p><strong>Category:</strong> Processing / Markerless 3D</p>
+            <p><strong>File:</strong> vaila/sam4dcap_twin.py (+ vaila/sam4dcap_opensim_runner.py, vaila/sam4dcap_scene.py)</p>
+            <p><strong>Version:</strong> 0.4.19</p>
+            <p><strong>Updated:</strong> 09 December 2026</p>
+            <p><strong>Author:</strong> Paulo Santiago</p>
+            <p><strong>GUI:</strong> Yes — Frame B → Markerless 3D → SAM4Dcap Twin -&gt; OpenSim &nbsp; <strong>CLI:</strong> Yes</p>
+            <p><strong>Runtime:</strong> CPU only; no video inference, no GPU, a few seconds per trial</p>
+            <p><strong>Setup:</strong> <code>bash bin/setup_sam4dcap.sh</code> (Windows: <code>pwsh bin/setup_sam4dcap.ps1</code>)</p>
+        </div>
+
+        <h2>What it does</h2>
+        <p>Turns a 3D run that already exists on disk into a <strong>musculoskeletal digital twin</strong> in OpenSim
+        (markers, scaled model, inverse kinematics), with no video inference. It writes:</p>
+        <ul>
+        <li>a <code>.trc</code> marker file (OpenCap 43 markers, AddBiomechanics 105 markers or MHR70 keypoints);</li>
+        <li>a <strong>scaled</strong> <code>LaiUhlrich2022</code> model (<code>*_scaled.osim</code>);</li>
+        <li>the <strong>inverse kinematics</strong> motion (<code>*_ik.mot</code>) with the marker errors (<code>*_ik_marker_errors.sto</code>)
+        and a QC plot of hip, knee and ankle angles;</li>
+        <li>a <strong>3D scene</strong> for Blender and mkvis3d (bones, segment axes, markers, skeleton and the body
+        surface), so the twin can be inspected without the OpenSim GUI.</li>
+        </ul>
+        <p>It follows the idea of SAM4Dcap (arXiv 2602.13760): take the body surface estimated by SAM 3D Body
+        (the MHR mesh), place virtual skin markers on it, and feed them to the OpenCap/OpenSim pipeline.
+        <em>vailá</em> does not run sam-body4d or any network here: it reads the output of
+        <code>sam3dinov3.py --save-mesh</code> or of <code>monocular_dlt_align</code> / <code>monocular_planar_align</code>.</p>
+        <h2>Typical workflow</h2>
+        <ol>
+        <li><strong>Markerless 3D → SAM3+DINOv3 3D</strong> with mesh saving on (<code>--save-mesh</code>), then <strong>Visualize ID</strong>
+        to pick the person.</li>
+        <li><em>(Recommended)</em> <strong>Monocular → DLT world</strong> or <strong>Monocular → Planar world</strong> with mesh export,
+        so the body sits in the lab frame with a real floor.</li>
+        <li><strong>SAM4Dcap Twin → OpenSim</strong> on that folder, with the subject's mass and height.</li>
+        </ol>
+        <h2>Inputs (auto-detected)</h2>
+        <table>
+        <thead>
+        <tr>
+        <th>Case</th>
+        <th>Folder holds</th>
+        <th>Frame</th>
+        </tr>
+        </thead>
+        <tbody>
+        <tr>
+        <td><strong>A — aligned</strong> (recommended)</td>
+        <td><code>meshes_obj/</code> or <code>meshes_ply/</code>, <code>&lt;base&gt;.csv</code>, <code>&lt;base&gt;_alignment.csv</code> (output of <code>monocular_dlt_align</code> / <code>monocular_planar_align</code>)</td>
+        <td>lab, metres, +Z up, floor at Z = 0</td>
+        </tr>
+        <tr>
+        <td><strong>B — camera</strong></td>
+        <td><code>meshes/frame_NNNNNN.npz</code> + <code>mesh_faces.npy</code>, <code>*_id_NN_mhr70_rec3d.csv</code>, <code>sam3dinov3_summary.json</code> / <code>sam3dinov3_selected_id_manifest.json</code> (output of <code>sam3dinov3.py --save-mesh</code>)</td>
+        <td>OpenCV camera, metres</td>
+        </tr>
+        </tbody>
+        </table>
+        <p>The folder itself or its only valid subfolder is used. For case B with several people, choose
+        the SAM id with <code>--person-id</code>. <code>mhr70_native</code> does not need the meshes.</p>
+        <h2>Marker sets</h2>
+        <table>
+        <thead>
+        <tr>
+        <th><code>--marker-set</code></th>
+        <th>Markers</th>
+        <th>OpenSim</th>
+        </tr>
+        </thead>
+        <tbody>
+        <tr>
+        <td><code>opencap43</code> (default)</td>
+        <td>the 43 OpenCap &quot;study&quot; markers of SAM4Dcap: 41 skin points on the body surface + right/left hip joint centres</td>
+        <td>Scale + IK with OpenCap's <code>Setup_IK.xml</code></td>
+        </tr>
+        <tr>
+        <td><code>addb105</code></td>
+        <td>the 105 BSM markers SAM4Dcap uses for AddBiomechanics</td>
+        <td><strong>TRC only</strong> — upload it to <a href="https://app.addbiomechanics.org">https://app.addbiomechanics.org</a></td>
+        </tr>
+        <tr>
+        <td><code>mhr70_native</code></td>
+        <td>20 OpenPose-named points from the MHR70 keypoints (+ the 70 keypoints as <code>mhr_*</code>)</td>
+        <td>Scale + IK with OpenCap's <code>Setup_IK_openpose.xml</code></td>
+        </tr>
+        </tbody>
+        </table>
+        <p><strong>How the skin markers are placed.</strong> SAM4Dcap picks its markers as SMPL vertex ids. Meta's MHR
+        repository (Apache-2.0) ships <code>mhr2smpl_mapping.npz</code>: for each of the 6890 SMPL vertices, one MHR
+        triangle and its barycentric weights. <em>vailá</em> interpolates each marker directly on the MHR mesh
+        (numpy, linear, unit-free). No SMPL model, no MHRtoSMPL fit and no PyTorch are needed.</p>
+        <p><strong>Hip joint centres.</strong> <code>--hjc mhr70</code> (default) uses the MHR70 <code>right-hip</code> / <code>left-hip</code>
+        keypoints; <code>--hjc harrington</code> uses the Harrington (2007) regression from the ASIS/PSIS markers.
+        SAM4Dcap itself uses the SMPL joint regressor, so the hips here are not identical to theirs.</p>
+        <p><strong>Topology check.</strong> On every run the mapped lateral knee and ankle markers are compared with the
+        MHR70 knee and ankle centres. The run stops if a median distance exceeds 0.15 m (wrong mesh
+        topology or vertex order).</p>
+        <h2>Coordinates</h2>
+        <p>OpenSim axes: <strong>+X anterior, +Y up, +Z right</strong>, metres. <code>p_opensim = scale · R · p_source + t</code>;
+        <code>R</code>, <code>t</code> and <code>scale</code> are saved in <code>sam4dcap_twin_metadata.json</code>.</p>
+        <ul>
+        <li><strong>Case A:</strong> lab +X right / +Y forward / +Z up → <code>R = [[0,1,0],[0,0,1],[1,0,0]]</code>; the lab origin is kept.</li>
+        <li><strong>Case B:</strong> OpenCV +x right / +y down / +z away → <code>R = [[0,0,-1],[0,-1,0],[-1,0,0]]</code>
+        (anterior = towards the camera, up = −y). The body is centred horizontally and the 5th
+        percentile of the lowest marker is put on y = 0. <code>--rescale-to-height</code> rescales to <code>--height-m</code>
+        using the 95th percentile of the mesh height. With a tilted camera &quot;up&quot; is only approximate:
+        prefer case A.</li>
+        </ul>
+        <h2>Cleaning</h2>
+        <p>Gaps up to <code>--max-gap</code> frames (default 10) are filled linearly; longer gaps stay NaN.
+        Then a zero-lag 4th-order Butterworth low-pass (<code>--cutoff-hz</code>, default 6 Hz, <code>0</code> = off) is run on
+        each valid segment. It runs in case A too: the aligners smooth only the 6-DOF placement of the
+        body, not its articulation.</p>
+        <h2>OpenSim stage</h2>
+        <ul>
+        <li>Needs <code>--mass-kg</code>; <code>--height-m</code> is recommended.</li>
+        <li><code>--scaling-setup any_pose</code> (default): a monocular video rarely has a static trial, so the scale
+        uses the <strong>quietest 1 s window</strong> of the trial (<code>--scale-window auto</code>, or <code>T0:T1</code> seconds).
+        <code>upright</code> uses OpenCap's standing setup.</li>
+        <li>IK runs on the longest fully valid stretch (<code>--ik-range T0:T1</code> overrides).</li>
+        <li>OpenSim runs in a child process (<code>vaila/sam4dcap_opensim_runner.py</code>, stdlib + numpy +
+        opensim). <code>--opensim-python</code> points to another Python that has <code>opensim</code>.</li>
+        <li>The scale is rejected if the segment scale factors (relative to the generic model) span more
+        than 1.0, as in OpenCap.</li>
+        </ul>
+        <h2>Viewing the twin: Blender and mkvis3d</h2>
+        <p>After the IK, the twin is replayed in OpenSim (child process) and saved as a scene in
+        <code>scene/</code>, in the <em>vailá</em> lab frame (metres, <strong>+Z up</strong>; <code>p_lab = Rᵀ_lab→OpenSim · p_opensim</code>).
+        A case-A twin comes back in its original lab frame.</p>
+        <table>
+        <thead>
+        <tr>
+        <th>Viewer</th>
+        <th>File</th>
+        <th>Shows</th>
+        </tr>
+        </thead>
+        <tbody>
+        <tr>
+        <td><strong>Blender</strong></td>
+        <td><code>scene/opensim_twin_blender.py</code></td>
+        <td>the scaled model's <strong>bones</strong> (.vtp) animated by the IK; the <strong>local coordinate system</strong> of every segment (red X, green Y, blue Z, 10 cm); <strong>TRC markers</strong> (blue) and <strong>model markers after IK</strong> (pink), joined by a grey line (the IK error); the <strong>skeleton</strong> through the joint centres (yellow); the <strong>SAM 3D Body (MHR) surface</strong>, semi-transparent, one shape key per frame</td>
+        </tr>
+        <tr>
+        <td><strong>mkvis3d</strong></td>
+        <td><code>scene/&lt;stem&gt;_&lt;set&gt;_twin.c3d</code> + <code>_twin_skeleton.json</code></td>
+        <td>segment origins (<code>seg_&lt;body&gt;</code>), LCS tips (<code>seg_&lt;body&gt;_X/_Y/_Z</code>), TRC markers, model markers (<code>mdl_&lt;name&gt;</code>); lines skeleton, LCS and IK error</td>
+        </tr>
+        </tbody>
+        </table>
+        <ul>
+        <li><strong>Open:</strong> the <strong>Open in Blender</strong> / <strong>Open in mkvis3d</strong> buttons of the form (active after a run,
+        or when the input folder is already a <code>processed_sam4dcap_*</code>), or
+        <code>uv run --no-sync python -u vaila/sam4dcap_scene.py -i &lt;processed_sam4dcap_*&gt; --open blender</code>.
+        Blender is found on the PATH or through <code>VAILA_BLENDER</code>; mkvis3d next to <em>vailá</em>
+        (<code>../mkvis3d/mkvis3d.py</code>) or through <code>VAILA_MKVIS3D</code>.</li>
+        <li><strong>mkvis3d skeleton:</strong> mkvis3d picks a template by the number of labels. The templates
+        <code>opensim_twin_opencap43</code> (166 labels) and <code>opensim_twin_mhr70_native</code> (190) are written into
+        mkvis3d with <code>--write-mkvis3d-templates ../mkvis3d/skeleton_templates</code>; otherwise use
+        <strong>Load Skeleton</strong> with the <code>_twin_skeleton.json</code> of the run.</li>
+        <li><strong>Older twins:</strong> <code>sam4dcap_scene.py -i &lt;run&gt;</code> builds the scene of a twin made before this
+        step (it replays the <code>.mot</code> in OpenSim).</li>
+        <li><strong>Body surface:</strong> read from the original <code>meshes/*.npz</code> (case B, chosen person) or
+        <code>meshes_obj/</code> / <code>meshes_ply/</code> (case A), placed with the run's <code>R</code>, <code>t</code>, <code>scale</code> as the
+        object matrix. About 0.2 MB of memory per frame in Blender; <code>--no-surface</code> leaves it out.</li>
+        <li><code>addb105</code> has no local IK, so it has no scene.</li>
+        <li>The bone meshes come from <code>opensim-org/opensim-models</code> (<code>/Geometry/</code>, downloaded by the setup
+        script). The used <code>.vtp</code> files are copied to <code>opensim/Geometry/</code>, so the <code>.osim</code> also opens with
+        bones in the OpenSim GUI or OpenSim Creator on another machine.</li>
+        <li><code>--render-test out.png</code> renders two Workbench views in background Blender (used for testing).</li>
+        </ul>
+        <h2>Command line</h2>
+        <pre><code class="language-bash">bash bin/setup_sam4dcap.sh          # once: opensim wheel + opencap-core, MHR mapping, SAM4Dcap YAMLs
+
+uv run --no-sync python -u vaila/sam4dcap_twin.py \
+  -i /path/to/vaila_mono_dlt_YYYYMMDD_HHMMSS \
+  --marker-set opencap43 --mass-kg 70 --height-m 1.75
+
+# camera-frame run, person 2, TRC for AddBiomechanics only
+uv run --no-sync python -u vaila/sam4dcap_twin.py -i /path/to/run --person-id 2 --marker-set addb105
+
+# open the 3D scene when done (or later with vaila/sam4dcap_scene.py -i &lt;processed_sam4dcap_*&gt;)
+uv run --no-sync python -u vaila/sam4dcap_twin.py -i /path/to/run --mass-kg 70 --open blender
+</code></pre>
+        <p>Scene flags: <code>--no-scene</code>, <code>--no-surface</code>, <code>--open blender|mkvis3d</code>, <code>--geometry-dir</code>.</p>
+        <p>Without <code>-i</code> (or with <code>--gui</code>) the form opens. The form prints the equivalent command line before running.</p>
+        <h2>Outputs</h2>
+        <p><code>&lt;output&gt;/processed_sam4dcap_YYYYMMDD_HHMMSS/</code>:</p>
+        <table>
+        <thead>
+        <tr>
+        <th>File</th>
+        <th>Content</th>
+        </tr>
+        </thead>
+        <tbody>
+        <tr>
+        <td><code>&lt;stem&gt;_&lt;set&gt;.trc</code></td>
+        <td>markers, OpenSim frame, metres, <code>NaN</code> where missing</td>
+        </tr>
+        <tr>
+        <td><code>&lt;stem&gt;_&lt;set&gt;.csv</code></td>
+        <td>same markers, one row per frame</td>
+        </tr>
+        <tr>
+        <td><code>sam4dcap_twin_metadata.json</code></td>
+        <td>input, person, timing, cleaning, R/t/scale, topology QC, sources with sha256, OpenSim results (schema <code>vaila_sam4dcap_twin_v1</code>)</td>
+        </tr>
+        <tr>
+        <td><code>README_sam4dcap_twin.txt</code></td>
+        <td>summary and caveats</td>
+        </tr>
+        <tr>
+        <td><code>opensim/&lt;stem&gt;_scaled.osim</code>, <code>_scaled_no_patella.osim</code></td>
+        <td>scaled model (the second one is used for IK)</td>
+        </tr>
+        <tr>
+        <td><code>opensim/&lt;stem&gt;_ik.mot</code>, <code>_ik_marker_errors.sto</code></td>
+        <td>joint angles; marker errors per frame</td>
+        </tr>
+        <tr>
+        <td><code>opensim/&lt;stem&gt;_ik_angles.png</code></td>
+        <td>hip / knee / ankle, right vs left</td>
+        </tr>
+        <tr>
+        <td><code>opensim/Setup_Scale_*.xml</code>, <code>Setup_IK_*.xml</code>, <code>opensim_log.txt</code>, <code>opensim_result.json</code></td>
+        <td>setups, OpenSim log, summary</td>
+        </tr>
+        <tr>
+        <td><code>opensim/Geometry/*.vtp</code></td>
+        <td>bone meshes used by the model</td>
+        </tr>
+        <tr>
+        <td><code>scene/opensim_twin_blender.py</code></td>
+        <td>Blender scene script</td>
+        </tr>
+        <tr>
+        <td><code>scene/&lt;stem&gt;_&lt;set&gt;_twin.c3d</code>, <code>_twin_skeleton.json</code></td>
+        <td>mkvis3d scene and skeleton</td>
+        </tr>
+        <tr>
+        <td><code>scene/twin_motion.npz</code>, <code>bones.npz</code>, <code>blender_scene.npz</code>, <code>scene_manifest.json</code></td>
+        <td>body poses and model markers per frame (OpenSim ground), bones in body coordinates, the lab-frame data the Blender script reads</td>
+        </tr>
+        </tbody>
+        </table>
+        <h2>Measured on a real trial</h2>
+        <p>One walking trial (644 frames at 30 fps, sit / walk / turn / sit). Mass 70 kg and height 1.75 m
+        were placeholders, not the subject's values. 2026-12-09.</p>
+        <table>
+        <thead>
+        <tr>
+        <th></th>
+        <th>case A (mono DLT) <code>opencap43</code></th>
+        <th>case B (camera) <code>opencap43</code></th>
+        <th>case A <code>mhr70_native</code></th>
+        </tr>
+        </thead>
+        <tbody>
+        <tr>
+        <td>lateral knee / malleolus marker to MHR70 joint centre (median)</td>
+        <td>5.7 / 3.3 cm</td>
+        <td>5.7 / 3.3 cm</td>
+        <td>—</td>
+        </tr>
+        <tr>
+        <td>segment scale factors</td>
+        <td>0.98–1.21</td>
+        <td>0.98–1.21</td>
+        <td>0.83–1.08</td>
+        </tr>
+        <tr>
+        <td>IK marker RMS, mean / worst frame</td>
+        <td>1.34 / 2.72 cm</td>
+        <td>1.35 / 2.74 cm</td>
+        <td>0.82 / 2.13 cm</td>
+        </tr>
+        <tr>
+        <td>run time (incl. OpenSim)</td>
+        <td>12 s</td>
+        <td>4 s</td>
+        <td>13 s</td>
+        </tr>
+        </tbody>
+        </table>
+        <p>Joint angles of case A and case B differed by at most 0.6° (median). Pelvis height while
+        walking: median 0.99 m.</p>
+        <p>A second trial, a hopping test filmed from a camera high on the wall (case B, 257 frames at
+        30 fps, 87 kg / 1.83 m, <code>opencap43</code>, 2026-12-09):</p>
+        <table>
+        <thead>
+        <tr>
+        <th></th>
+        <th>network scale</th>
+        <th><code>--rescale-to-height</code></th>
+        </tr>
+        </thead>
+        <tbody>
+        <tr>
+        <td>lateral knee / malleolus marker to MHR70 joint centre (median)</td>
+        <td>5.6 / 3.3 cm</td>
+        <td>same</td>
+        </tr>
+        <tr>
+        <td>segment scale factors</td>
+        <td>0.93–1.26 (pelvis width 1.26)</td>
+        <td>1.11–1.50 (×1.196)</td>
+        </tr>
+        <tr>
+        <td>IK marker RMS, mean / worst frame</td>
+        <td>1.19 / 2.32 cm</td>
+        <td>1.42 / 2.78 cm</td>
+        </tr>
+        <tr>
+        <td>run time, twin + scene with surface</td>
+        <td>3.4 s</td>
+        <td>—</td>
+        </tr>
+        </tbody>
+        </table>
+        <p>The network's body is 1.53 m tall (95th percentile of the vertical mesh extent) for a 1.83 m
+        subject. The camera looks down at about 40°, so in case B the whole body leans 34–49° in the
+        lab frame during the trial: case B assumes a level camera. Here the floor grid in the video
+        allows case A (Monocular → Planar world), which fixes both the vertical and the scale.</p>
+        <h2>Limits</h2>
+        <ul>
+        <li><strong>Monocular estimate.</strong> Body shape and depth come from the network. Case B also carries the
+        monocular depth noise and an approximate vertical.</li>
+        <li><strong><code>mhr70_native</code>:</strong> knees, elbows and ankles are usable, but <strong>pelvis tilt, hip flexion and
+        lumbar extension are not identifiable</strong> (RHip, LHip and midHip lie on one line). Use
+        <code>opencap43</code> whenever meshes exist.</li>
+        <li><strong>No static trial:</strong> <code>any_pose</code> scaling over the quietest window is an approximation.</li>
+        <li>The MHR mesh vertex order is assumed to be the LOD1 order of the mapping; the topology check
+        above stops the run if it is not.</li>
+        <li><strong>Case B and a tilted camera:</strong> &quot;up&quot; is the camera's −y, so a camera looking down tilts the
+        whole twin (pelvis tilt and the global orientation are wrong by the camera pitch; the joint
+        angles between segments are much less affected). Use case A.</li>
+        <li>Not yet checked: OpenSim and the Blender scene on Windows and macOS,
+        <code>setup_sam4dcap.ps1</code> under PowerShell, the mkvis3d scene in the browser, and the result inside
+        the OpenSim GUI.</li>
+        </ul>
+        <h2>Credits and licences</h2>
+        <ul>
+        <li><strong>SAM4Dcap</strong> (Wang et al., arXiv 2602.13760, <a href="https://github.com/wanglihx/SAM4Dcap-core">https://github.com/wanglihx/SAM4Dcap-core</a>): marker
+        definitions. The repository has no licence, so nothing from it is shipped with <em>vailá</em>; the
+        two YAML files are read at run time from the local clone made by the setup script.</li>
+        <li><strong>MHR</strong> (Meta, Apache-2.0): <code>mhr2smpl_mapping.npz</code>.</li>
+        <li><strong>OpenCap</strong> (opencap-core, Apache-2.0): <code>LaiUhlrich2022</code> model, marker sets, Scale/IK setups;
+        the runner adapts <code>utilsOpenSim.runScaleTool</code> / <code>runIKTool</code>.</li>
+        <li><strong>OpenSim</strong> 4.6 (Apache-2.0), official PyPI wheel (<code>uv sync --extra opensim</code>, or the setup
+        script on CUDA machines).</li>
+        <li><strong>opensim-models</strong> (<a href="https://github.com/opensim-org/opensim-models">https://github.com/opensim-org/opensim-models</a>): bone geometry <code>.vtp</code>,
+        downloaded at run time, not shipped with <em>vailá</em>.</li>
+        <li>Harrington ME et al. (2007) J Biomech 40:595–602 (hip joint centre regression).</li>
+        </ul>
+        <h2>Related</h2>
+        <table>
+        <thead>
+        <tr>
+        <th>Module</th>
+        <th>Role</th>
+        </tr>
+        </thead>
+        <tbody>
+        <tr>
+        <td><a href="sam3dinov3.md">sam3dinov3</a> / <a href="sam3dinov3_visualize.md">sam3dinov3_visualize</a></td>
+        <td>produce the meshes and MHR70 keypoints (case B)</td>
+        </tr>
+        <tr>
+        <td><a href="monocular_dlt_align.md">monocular_dlt_align</a></td>
+        <td>lab frame through a <code>.dlt3d</code> (case A)</td>
+        </tr>
+        <tr>
+        <td><a href="rec3d.md">rec3d</a></td>
+        <td>the Blender companion-script pattern the scene follows</td>
+        </tr>
+        </tbody>
+        </table>
+        <h2>Testing</h2>
+        <p><code>tests/test_sam4dcap_twin.py</code>: synthetic, no network. It covers:</p>
+        <ul>
+        <li>axis rotations;</li>
+        <li>barycentric interpolation and the topology checks;</li>
+        <li>both YAML layouts, and the 43 and 20 marker names against OpenCap's IK setups;</li>
+        <li>the Harrington regression, including frame invariance;</li>
+        <li>MHR70 → OpenPose mapping;</li>
+        <li>gap filling, filtering, timeline and the quiet window;</li>
+        <li>the TRC writer, including reading it back in OpenSim;</li>
+        <li>detection of both cases;</li>
+        <li>an end-to-end TRC run;</li>
+        <li>an OpenSim smoke test: the generic model's own markers give IK RMS &lt; 1 mm.</li>
+        </ul>
+        <p><code>tests/test_sam4dcap_scene.py</code> covers the scene:</p>
+        <ul>
+        <li>lab frame (proper rotation, +Z up, case A returns to its lab), the surface matrix, continuous
+        quaternions, NaN hold;</li>
+        <li>C3D labels and edges, both mkvis3d templates (valid, unique size, no <code>_pN</code> labels, right/left
+        sides);</li>
+        <li><code>build_scene</code> on a synthetic twin: C3D read back with ezc3d, LCS tips, skeleton JSON, the
+        Blender script compiles, surface frames, refusal without IK;</li>
+        <li>the OpenSim replay of the generic model: pelvis position equals <code>pelvis_tx/ty/tz</code>, orthonormal
+        rotations, all bone meshes loaded and copied.</li>
+        </ul>
+
+        <div class="footer">
+            <p>Part of <i>vailá</i> - Multimodal Toolbox</p>
+            <p><a href="https://github.com/vaila-multimodaltoolbox/vaila">GitHub Repository</a></p>
+        </div>
+    </div>
+</body>
+</html>

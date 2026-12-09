@@ -12,7 +12,7 @@ Please see AUTHORS for contributors.
 Author: Paulo Santiago
 Version: 0.4.19
 Created: 27 November 2026
-Update Date: 28 November 2026
+Update Date: 09 December 2026
 
 ================================================================================
 Description
@@ -97,6 +97,7 @@ import numpy as np
 try:
     from . import anthropo_geometry as geo
     from . import anthropo_mesh as amesh
+    from . import anthropo_posture as apost
     from . import anthropo_views as av
     from . import anthropometry_report as arep
     from . import body_composition as bc
@@ -104,6 +105,7 @@ try:
 except ImportError:
     import anthropo_geometry as geo  # ty: ignore[unresolved-import]
     import anthropo_mesh as amesh  # ty: ignore[unresolved-import]
+    import anthropo_posture as apost  # ty: ignore[unresolved-import]
     import anthropo_views as av  # ty: ignore[unresolved-import]
     import anthropometry_report as arep  # ty: ignore[unresolved-import]
     import body_composition as bc  # ty: ignore[unresolved-import]
@@ -123,7 +125,12 @@ STEPS = (
 )
 MESH_MODES = ("auto", "sam3d", "none")
 EDGE_SD_PX = 2.0 * math.sqrt(2.0)  # two mask edges, ~2 px each
-MESH_REL_SD_FLOOR = 0.015
+MESH_REL_SD_FLOOR = 0.025
+MESH_UNREFINED_TRUNK_SD_FLOOR = 0.035
+MESH_UNREFINED_LIMB_SD_FLOOR = 0.045
+UNOBSERVED_AXIS_REL_SD = 0.04
+LEVEL_LANDMARK_SD_CM = 1.0
+MEDIAL_CONTACT_SD_CM = 0.5
 CORRECTION_LIMITS = (0.85, 1.15)
 DISAGREEMENT_FLAG = 0.08
 
@@ -151,6 +158,8 @@ class AnthropometryError(RuntimeError):
 class PipelineConfig:
     inputs: dict[str, Path]
     subject: bc.SubjectInfo
+    frontal_relaxed: Path | None = None
+    vertical_references: tuple[tuple[str, float, float, float, float], ...] = ()
     depth_model: str = av.DEFAULT_DEPTH_MODEL
     seg_model: str = av.DEFAULT_SEG_MODEL
     pose_model: str = av.DEFAULT_POSE_MODEL
@@ -176,8 +185,11 @@ class PipelineConfig:
             return "" if value is None else str(value) if isinstance(value, Path) else value
 
         ref = self.scale_reference
-        return {
-            "inputs": {k: str(v) for k, v in self.inputs.items()},
+        inputs_dict = {k: str(v) for k, v in self.inputs.items()}
+        if self.frontal_relaxed is not None:
+            inputs_dict["frontal_relaxed"] = str(self.frontal_relaxed)
+        out: dict[str, Any] = {
+            "inputs": inputs_dict,
             "subject": {
                 "id": self.subject.subject_id,
                 "sex": self.subject.sex,
@@ -220,6 +232,14 @@ class PipelineConfig:
                 "save_point_clouds": self.save_point_clouds,
             },
         }
+        if self.vertical_references:
+            out["posture"] = {
+                "vertical_references": [
+                    f"{v}:{x1:g},{y1:g},{x2:g},{y2:g}"
+                    for v, x1, y1, x2, y2 in self.vertical_references
+                ]
+            }
+        return out
 
 
 def parse_scale_reference(text: str) -> tuple[str, float, float, float, float, float]:
@@ -241,10 +261,12 @@ def parse_scale_reference(text: str) -> tuple[str, float, float, float, float, f
 def load_reference(path: Path | str) -> dict[str, Any]:
     with open(path, "rb") as fh:
         data = tomllib.load(fh)
+    comp = dict(data.get("composition_extra", {})) | dict(data.get("composition", {}))
     return {
         "subject": dict(data.get("subject", {})),
         "tape_cm": {k: float(v) for k, v in dict(data.get("tape_cm", {})).items() if v != ""},
-        "composition": dict(data.get("composition", {})),
+        "composition": comp,
+        "composition_extra": dict(data.get("composition_extra", {})),
         "file": str(path),
     }
 
@@ -276,6 +298,8 @@ arm_relaxed_circ_r = 30.0
 arm_relaxed_circ_l = 30.0
 forearm_max_circ_r = 27.0
 forearm_max_circ_l = 27.0
+wrist_circ_r = 16.5
+wrist_circ_l = 16.5
 
 [composition]
 body_fat_pct = 15.0
@@ -283,6 +307,8 @@ method = "BIA"        # BIA | DXA | skinfolds | ...
 # fat_mass_kg = 10.8        # optional: checked against body_fat_pct x mass_kg
 # fat_free_mass_kg = 61.2   # optional: checked against mass_kg - fat_mass_kg
 # body_fat_sd_pct = 3.5     # optional: SD of the reference method (percentage points)
+# visceral_fat_level = 4.0  # optional (BIA): visceral fat rating
+# skeletal_muscle_pct = 40.0  # optional (BIA): skeletal muscle % of body mass
 # date = "2026-01-15"
 # source = "lab report"
 """
@@ -413,6 +439,20 @@ def reference_composition(
     fat = fm if (same_mass and fm is not None) else bf * mass / 100.0
     lean = ffm if (same_mass and ffm is not None) else mass - bf * mass / 100.0
     sd = _ref_number(comp, "body_fat_sd_pct")
+    visceral = _ref_number(comp, "visceral_fat_level")
+    sm_pct = _ref_number(comp, "skeletal_muscle_pct")
+    sm_kg = round(sm_pct * mass / 100.0, 3) if sm_pct is not None else None
+    if sm_pct is not None and sm_kg is not None:
+        checks.append(
+            {
+                "id": "skeletal_muscle_lt_ffm",
+                "given": sm_kg,
+                "computed": round(lean, 3),
+                "difference": round(sm_kg - lean, 3),
+                "unit": "kg",
+                "status": "pass" if 0.0 < sm_kg < lean else "warn",
+            }
+        )
     return {
         "method": str(comp.get("method", "") or ""),
         "date": str(comp.get("date", "") or ref_subject.get("date", "") or ""),
@@ -428,6 +468,9 @@ def reference_composition(
         "bmi": round(ref_mass / h2_ref, 3),
         "reported_bmi": _ref_number(comp, "bmi_kg_m2"),
         "reported_ffmi": _ref_number(comp, "ffmi_kg_m2"),
+        "visceral_fat_level": visceral,
+        "skeletal_muscle_pct": sm_pct,
+        "skeletal_muscle_mass_kg": sm_kg,
         "checks": checks,
     }
 
@@ -516,6 +559,9 @@ def config_from_toml(path: Path | str) -> dict[str, Any]:
             float(ref["y2"]),
             float(ref["cm"]),
         )
+    vrefs = (data.get("posture") or {}).get("vertical_references")
+    if vrefs:
+        flat["vertical_reference"] = list(vrefs)
     return flat
 
 
@@ -772,8 +818,26 @@ class SilhouetteMeasurer:
             v: [] for v in analyses
         }
         self.arm_masks = {v: av.arm_capsules(a) for v, a in analyses.items()}
+        self.missed_flags: dict[tuple[str, str], list[str]] = {}
 
     # -- rows ---------------------------------------------------------------
+    def section_row(
+        self, view: str, sec: geo.MeshSection | None, fallback_row: float | None
+    ) -> float | None:
+        a = self.analyses[view]
+        if (
+            self.body is not None
+            and sec is not None
+            and sec.vertex_ids is not None
+            and len(sec.vertex_ids) > 0
+            and a.scale is not None
+            and view in self.body.posed_vertices_cm
+        ):
+            pv = self.body.posed_vertices_cm[view]
+            if int(sec.vertex_ids.max()) < len(pv):
+                return a.scale.row_of(float(np.median(pv[sec.vertex_ids, 1])))
+        return fallback_row
+
     def trunk_row(self, view: str, t: float) -> float | None:
         a = self.analyses[view]
         if self.body is not None and a.scale is not None and view in self.body.posed_kps_cm:
@@ -802,9 +866,11 @@ class SilhouetteMeasurer:
                 return True
         return False
 
-    def trunk_width(self, view: str, t: float, label: str) -> SilValue | None:
+    def trunk_width(
+        self, view: str, t: float, label: str, *, sec: geo.MeshSection | None = None
+    ) -> SilValue | None:
         a = self.analyses[view]
-        row = self.trunk_row(view, t)
+        row = self.section_row(view, sec, self.trunk_row(view, t))
         if row is None or a.scale is None:
             return None
         cx = av.trunk_center_x(a, row)
@@ -827,14 +893,102 @@ class SilhouetteMeasurer:
             ext.width_px / a.scale.px_per_cm, _sd_cm(ext.width_px, a.scale), flags, detail
         )
 
-    def limb_width(self, view: str, p: str, q: str, s: float, label: str) -> SilValue | None:
+    def _segment_cos_tilt(self, a: av.ViewAnalysis, p: str, q: str) -> float:
+        if not (_kp_ok(a.keypoints, p, 0.3) and _kp_ok(a.keypoints, q, 0.3)):
+            return 1.0
+        dp = _kp_xy(a.keypoints, q) - _kp_xy(a.keypoints, p)
+        norm = float(np.linalg.norm(dp))
+        if norm < 1e-6:
+            return 1.0
+        cos_t = abs(float(dp[1])) / norm
+        return cos_t if 0.5 <= cos_t <= 1.0 else 1.0
+
+    def _medial_thigh_contact_width(
+        self,
+        view: str,
+        row: float,
+        x: float,
+        ox: float,
+        p: str,
+        q: str,
+        cos_tilt: float,
+        label: str,
+    ) -> SilValue | None:
         a = self.analyses[view]
-        row = self.segment_row(view, p, q, s)
+        if a.scale is None:
+            return None
+        # Confirm legs separate lower down along the thigh (rules out skirts/dresses).
+        side = "left" if p.startswith("left") else "right"
+        twin = "right" if side == "left" else "left"
+        p_tw, q_tw = p.replace(side, twin, 1), q.replace(side, twin, 1)
+        separated_below = False
+        for s_chk in (0.65, 0.75, 0.85):
+            r_chk = self.segment_row(view, p, q, s_chk)
+            if r_chk is None or not (0 <= int(round(r_chk)) < a.image_shape[0]):
+                continue
+            runs_chk = geo.row_runs(a.mask[int(round(r_chk))])
+            xl = _interp_x(a, p, q, r_chk)
+            xr = _interp_x(a, p_tw, q_tw, r_chk)
+            if xl is None or xr is None:
+                continue
+            rl = geo.run_containing(runs_chk, xl)
+            rr = geo.run_containing(runs_chk, xr)
+            if rl is not None and rr is not None and rl != rr:
+                separated_below = True
+                break
+        if not separated_below:
+            return None
+
+        h = a.image_shape[0]
+        r0 = int(round(row))
+        x_mid = 0.5 * (x + ox)
+        widths, lefts, rights = [], [], []
+        for r in range(r0 - 3, r0 + 4):
+            if not 0 <= r < h:
+                continue
+            run = geo.run_containing(geo.row_runs(a.mask[r]), x)
+            if run is None:
+                continue
+            arm_xs = av.arm_axis_x(a, float(r))
+            if any(run[0] <= ax < run[1] for ax in arm_xs):
+                return None
+            span = run[1] - run[0]
+            if not (run[0] + 0.25 * span <= x_mid <= run[1] - 0.25 * span):
+                return None
+            seg_l, seg_r = (x_mid, float(run[1])) if x >= x_mid else (float(run[0]), x_mid)
+            widths.append(seg_r - seg_l)
+            lefts.append(seg_l)
+            rights.append(seg_r)
+        if not widths:
+            return None
+        w_px = float(np.median(widths)) * cos_tilt
+        left_med, right_med = float(np.median(lefts)), float(np.median(rights))
+        self.overlay_levels[view].append((label, row, left_med, right_med))
+        return SilValue(
+            w_px / a.scale.px_per_cm,
+            math.hypot(_sd_cm(w_px, a.scale), MEDIAL_CONTACT_SD_CM),
+            ["medial_thigh_contact"],
+            {"row": row, "left": left_med, "right": right_med, "cos_tilt": cos_tilt},
+        )
+
+    def limb_width(
+        self,
+        view: str,
+        p: str,
+        q: str,
+        s: float,
+        label: str,
+        *,
+        sec: geo.MeshSection | None = None,
+    ) -> SilValue | None:
+        a = self.analyses[view]
+        row = self.section_row(view, sec, self.segment_row(view, p, q, s))
         if row is None or a.scale is None:
             return None
         x = _interp_x(a, p, q, row)
         if x is None:
             return None
+        cos_tilt = self._segment_cos_tilt(a, p, q)
         other: list[float] = []
         if p.endswith(("shoulder", "elbow")):
             cx = av.trunk_center_x(a, row)  # an arm run holding the trunk centre touches it
@@ -848,15 +1002,110 @@ class SilhouetteMeasurer:
                 other.append(ox)
         ext = geo.limb_extent(a.mask, row, x, other_x=other)
         if ext.width_px is None:
+            if (
+                p.endswith("hip")
+                and q.endswith("knee")
+                and "limbs_merged" in ext.flags
+                and view in ("frontal", "posterior")
+                and other
+            ):
+                sil = self._medial_thigh_contact_width(
+                    view, row, x, other[0], p, q, cos_tilt, label
+                )
+                if sil is not None:
+                    return sil
+            self.missed_flags[(label, view)] = list(ext.flags)
             return None
+        w_px = ext.width_px * cos_tilt
         flags: list[str] = []
         self.overlay_levels[view].append((label, row, ext.left, ext.right))
         return SilValue(
-            ext.width_px / a.scale.px_per_cm,
-            _sd_cm(ext.width_px, a.scale),
+            w_px / a.scale.px_per_cm,
+            _sd_cm(w_px, a.scale),
             flags,
-            {"row": row, "left": ext.left, "right": ext.right},
+            {"row": row, "left": ext.left, "right": ext.right, "cos_tilt": cos_tilt},
         )
+
+    def limb_lateral_depth(
+        self,
+        side: str,
+        p: str,
+        q: str,
+        s: float,
+        label: str,
+        *,
+        sec: geo.MeshSection | None = None,
+    ) -> SilValue | None:
+        """Sagittal depth of a lower limb (thigh / calf) from lateral silhouettes, with stagger guard."""
+        items: list[SilValue | None] = []
+        twin = "right" if side == "left" else "left"
+        for view in self.laterals():
+            a = self.analyses[view]
+            row = self.section_row(
+                view, sec, self.segment_row(view, f"{side}_{p}", f"{side}_{q}", s)
+            )
+            if row is None or a.scale is None or self._wrist_near(a, row):
+                continue
+            x = _interp_x(a, f"{side}_{p}", f"{side}_{q}", row)
+            if x is None:
+                x = _interp_x(a, f"{twin}_{p}", f"{twin}_{q}", row)
+            if x is None:
+                continue
+            mask_used = a.mask
+            arms = self.arm_masks.get(view)
+            if arms is not None and 0 <= int(round(row)) < a.image_shape[0]:
+                r_int = int(round(row))
+                run_raw = geo.run_containing(geo.row_runs(a.mask[r_int]), x)
+                if run_raw is not None and bool(np.any(arms[r_int, run_raw[0] : run_raw[1]])):
+                    mask_used = a.mask & ~arms
+            ext = geo.limb_extent(mask_used, row, x)
+            if ext.width_px is None:
+                continue
+            stagger_factor = 1.0
+            if (
+                self.body is not None
+                and view in self.body.posed_vertices_cm
+                and view in self.body.posed_kps_cm
+            ):
+                pv = self.body.posed_vertices_cm[view]
+                pk = self.body.posed_kps_cm[view]
+                y_view = (a.scale.floor_row - row) / a.scale.px_per_cm
+                loops = geo.slice_mesh(pv, self.body.faces, (0.0, y_view, 0.0), (0.0, 1.0, 0.0))
+                leg_pts = geo._limb_points_at(pk, y_view, geo._LEG_SEGMENTS)
+                arm_pts = geo._limb_points_at(pk, y_view, geo._ARM_SEGMENTS)
+                leg_loops = []
+                for lp in loops:
+                    c = lp[:, [0, 2]].mean(axis=0)
+                    d_leg = min((float(np.linalg.norm(c - pt)) for pt in leg_pts), default=math.inf)
+                    d_arm = min((float(np.linalg.norm(c - pt)) for pt in arm_pts), default=math.inf)
+                    if d_leg < d_arm:
+                        leg_loops.append(lp)
+                if leg_loops:
+                    d_single = float(np.median([np.ptp(lp[:, 2]) for lp in leg_loops]))
+                    d_span = float(np.ptp(np.concatenate([lp[:, 2] for lp in leg_loops])))
+                    if d_span > 1.35 * max(d_single, 1e-6):
+                        continue
+                    stagger_factor = min(1.0, d_single / max(d_span, 1e-6))
+            elif _kp_ok(a.keypoints, "left_ankle", 0.3) and _kp_ok(a.keypoints, "right_ankle", 0.3):
+                dx_ank = abs(
+                    _kp_xy(a.keypoints, "left_ankle")[0] - _kp_xy(a.keypoints, "right_ankle")[0]
+                )
+                if dx_ank > 0.30 * ext.width_px:
+                    continue
+            cos_tilt = self._segment_cos_tilt(a, f"{side}_{p}", f"{side}_{q}")
+            d_px = ext.width_px * cos_tilt * stagger_factor
+            depth_cm = d_px / a.scale.px_per_cm
+            sd_cm = math.hypot(_sd_cm(d_px, a.scale), 0.35 * abs(1.0 - stagger_factor) * depth_cm)
+            self.overlay_levels[view].append((label, row, ext.left, ext.right))
+            items.append(
+                SilValue(
+                    depth_cm,
+                    sd_cm,
+                    [],
+                    {"row": row, "left": ext.left, "right": ext.right, "stagger": stagger_factor},
+                )
+            )
+        return self.combine(items)
 
     def frontal_like(self) -> list[str]:
         return [v for v in ("frontal", "posterior") if v in self.analyses]
@@ -917,10 +1166,24 @@ class SilhouetteMeasurer:
 # ---------------------------------------------------------------------------
 
 
-def _mesh_sd(mid: str, value: float, spread: dict[str, list[float]]) -> float:
+def _mesh_sd(
+    mid: str,
+    value: float,
+    spread: dict[str, list[float]],
+    *,
+    refine_accepted: bool = True,
+    axial_grad: float = 0.0,
+) -> float:
     vals = spread.get(mid, [])
     sd = float(np.std(vals, ddof=1)) if len(vals) >= 2 else 0.0
-    return max(sd, MESH_REL_SD_FLOOR * abs(value))
+    if refine_accepted:
+        rel_floor = MESH_REL_SD_FLOOR
+    else:
+        defn = geo.DEFS_BY_ID.get(mid)
+        is_limb = defn is not None and defn.region in ("thigh", "calf", "arm", "forearm", "wrist")
+        rel_floor = MESH_UNREFINED_LIMB_SD_FLOOR if is_limb else MESH_UNREFINED_TRUNK_SD_FLOOR
+    base_sd = max(sd, rel_floor * abs(value))
+    return math.hypot(base_sd, axial_grad * LEVEL_LANDMARK_SD_CM)
 
 
 def _ratio(sil: SilValue | None, mesh_dim: float | None) -> tuple[float, bool]:
@@ -937,9 +1200,17 @@ def fuse_girth(
     spread: dict[str, list[float]],
     width: SilValue | None,
     depth: SilValue | None,
+    *,
+    refine_accepted: bool = True,
 ) -> Measurement:
     """Mesh girth + the same section stretched to the silhouette width/depth."""
-    sd_m = _mesh_sd(mid, sec.value_cm, spread)
+    sd_m = _mesh_sd(
+        mid,
+        sec.value_cm,
+        spread,
+        refine_accepted=refine_accepted,
+        axial_grad=sec.axial_grad_cm_per_cm,
+    )
     flags = list(sec.flags)
     sources: dict[str, Any] = {
         "mesh_cm": sec.value_cm,
@@ -958,22 +1229,26 @@ def fuse_girth(
         elif sil is not None:
             flags.append(f"silhouette_{axis}_not_used")
     if not (use_w or use_d) or sec.hull is None:
+        if "mesh_only_detail" not in flags:
+            flags.append("unverified_by_silhouette")
         conf = geo.confidence_from(sec.value_cm, sd_m, flags)
         return Measurement(mid, sec.value_cm, sd_m, conf, "mesh_slice", sources, flags)
     if clamped_x or clamped_y:
         flags.append("correction_clamped")
     corrected = geo.corrected_perimeter(sec.hull, rx, ry)
-    # Uncertainty of the corrected value: numerical derivative along each axis.
+    # Uncertainty of the corrected value: numerical derivative along each axis,
+    # including unobserved orthogonal aspect-ratio uncertainty when only 1 axis is seen.
     var = (0.01 * corrected) ** 2
     for sil, used, ax in ((width, use_w, 0), (depth, use_d, 1)):
-        if sil is None or not used:
-            continue
         dim = float((sec.width_cm if ax == 0 else sec.depth_cm) or 1.0)
         step = 0.01 * dim
         bumped = (rx + (step / dim if ax == 0 else 0.0), ry + (step / dim if ax == 1 else 0.0))
         dp = (geo.corrected_perimeter(sec.hull, *bumped) - corrected) / step
-        var += (dp * sil.sd) ** 2
-    sd_c = math.sqrt(var)
+        if sil is not None and used:
+            var += (dp * sil.sd) ** 2
+        else:
+            var += (dp * (UNOBSERVED_AXIS_REL_SD * dim)) ** 2
+    sd_c = math.hypot(math.sqrt(var), sec.axial_grad_cm_per_cm * LEVEL_LANDMARK_SD_CM)
     value, sd = geo.inverse_variance_mean([sec.value_cm, corrected], [sd_m, sd_c])
     if abs(corrected - sec.value_cm) / sec.value_cm > DISAGREEMENT_FLAG:
         flags.append("method_disagreement")
@@ -990,14 +1265,19 @@ def fuse_girth(
 
 
 def fuse_linear(
-    mid: str, mesh_value: float | None, spread: dict[str, list[float]], sil: SilValue | None
+    mid: str,
+    mesh_value: float | None,
+    spread: dict[str, list[float]],
+    sil: SilValue | None,
+    *,
+    refine_accepted: bool = True,
 ) -> Measurement | None:
     """Breadth / depth: mesh and silhouette values of the same distance."""
     vals, sds, flags = [], [], []
     sources: dict[str, Any] = {}
     if mesh_value is not None:
         vals.append(mesh_value)
-        sds.append(_mesh_sd(mid, mesh_value, spread))
+        sds.append(_mesh_sd(mid, mesh_value, spread, refine_accepted=refine_accepted))
         sources["mesh_cm"] = mesh_value
     if sil is not None and "arms_touching_trunk" not in sil.flags:
         vals.append(sil.value)
@@ -1048,6 +1328,8 @@ def assemble_measurements(
     mesh_levels: dict[str, float],
     spread: dict[str, list[float]],
     height_cm: float,
+    *,
+    refine_accepted: bool = True,
 ) -> tuple[list[Measurement], SilhouetteMeasurer]:
     sm = SilhouetteMeasurer(analyses, body)
     out: dict[str, Measurement] = {}
@@ -1087,11 +1369,11 @@ def assemble_measurements(
         if t is None:
             continue
         label = short[mid]
-        W = sm.combine([sm.trunk_width(v, t, label) for v in sm.frontal_like()])
-        D = sm.combine([sm.trunk_width(v, t, label) for v in sm.laterals()])
         sec = mesh_values.get(mid)
+        W = sm.combine([sm.trunk_width(v, t, label, sec=sec) for v in sm.frontal_like()])
+        D = sm.combine([sm.trunk_width(v, t, label, sec=sec) for v in sm.laterals()])
         if sec is not None:
-            m = fuse_girth(mid, sec, spread, W, D)
+            m = fuse_girth(mid, sec, spread, W, D, refine_accepted=refine_accepted)
         else:
             m = silhouette_girth(mid, W, D, sm.relief_exponent(t), mid)
         if m is not None:
@@ -1100,8 +1382,20 @@ def assemble_measurements(
         if stem:
             mb = mesh_values.get(f"{stem}_breadth")
             md = mesh_values.get(f"{stem}_depth")
-            b = fuse_linear(f"{stem}_breadth", mb.value_cm if mb else None, spread, W)
-            d = fuse_linear(f"{stem}_depth", md.value_cm if md else None, spread, D)
+            b = fuse_linear(
+                f"{stem}_breadth",
+                mb.value_cm if mb else None,
+                spread,
+                W,
+                refine_accepted=refine_accepted,
+            )
+            d = fuse_linear(
+                f"{stem}_depth",
+                md.value_cm if md else None,
+                spread,
+                D,
+                refine_accepted=refine_accepted,
+            )
             if b is not None:
                 out[b.id] = b
             if d is not None:
@@ -1110,7 +1404,14 @@ def assemble_measurements(
     # Neck (width only from the frontal / posterior silhouettes).
     neck_w = sm.combine([_neck_width(sm, v) for v in sm.frontal_like()])
     if "neck_circ" in mesh_values:
-        out["neck_circ"] = fuse_girth("neck_circ", mesh_values["neck_circ"], spread, neck_w, None)
+        out["neck_circ"] = fuse_girth(
+            "neck_circ",
+            mesh_values["neck_circ"],
+            spread,
+            neck_w,
+            None,
+            refine_accepted=refine_accepted,
+        )
     else:
         m = silhouette_girth("neck_circ", neck_w, None, None, "neck")
         if m is not None:
@@ -1131,21 +1432,36 @@ def assemble_measurements(
             label = f"{key}_{side[0]}"
             W = sm.combine(
                 [
-                    sm.limb_width(v, f"{side}_{p}", f"{side}_{q}", s, label)
+                    sm.limb_width(v, f"{side}_{p}", f"{side}_{q}", s, label, sec=sec)
                     for v in sm.frontal_like()
                 ]
             )
+            D = (
+                sm.limb_lateral_depth(side, p, q, s, label, sec=sec)
+                if base in ("thigh_mid_circ", "calf_max_circ")
+                else None
+            )
             if sec is not None:
-                out[mid] = fuse_girth(mid, sec, spread, W, None)
+                m_limb = fuse_girth(mid, sec, spread, W, D, refine_accepted=refine_accepted)
+                if W is None and D is None:
+                    missed = [
+                        f
+                        for v in sm.frontal_like()
+                        for f in sm.missed_flags.get((label, v), [])
+                        if f == "limbs_merged"
+                    ]
+                    if missed:
+                        m_limb.flags = sorted(set(m_limb.flags + missed))
+                out[mid] = m_limb
             else:
-                m = silhouette_girth(mid, W, None, None, key)
+                m = silhouette_girth(mid, W, D, None, key)
                 if m is not None:
                     out[mid] = m
     for side in geo.SIDES:
         mid = f"wrist_circ_{side[0]}"
         if mid in mesh_values:
             sec = mesh_values[mid]
-            sd = _mesh_sd(mid, sec.value_cm, spread)
+            sd = _mesh_sd(mid, sec.value_cm, spread, refine_accepted=refine_accepted)
             out[mid] = Measurement(
                 mid, sec.value_cm, sd, "low", "mesh_slice", {"mesh_cm": sec.value_cm}, sec.flags
             )
@@ -1153,7 +1469,13 @@ def assemble_measurements(
     # Bideltoid breadth.
     bid = _bideltoid(sm)
     mb = mesh_values.get("bideltoid_breadth")
-    m = fuse_linear("bideltoid_breadth", mb.value_cm if mb else None, spread, bid)
+    m = fuse_linear(
+        "bideltoid_breadth",
+        mb.value_cm if mb else None,
+        spread,
+        bid,
+        refine_accepted=refine_accepted,
+    )
     if m is not None:
         out[m.id] = m
 
@@ -1174,7 +1496,7 @@ def assemble_measurements(
     ):
         sec = mesh_values.get(mid)
         if sec is not None:
-            sd = _mesh_sd(mid, sec.value_cm, spread)
+            sd = _mesh_sd(mid, sec.value_cm, spread, refine_accepted=refine_accepted)
             if mid == "body_volume":
                 sd = max(sd, 0.02 * sec.value_cm)
             flags = list(sec.flags)
@@ -1338,8 +1660,47 @@ def validate_config(cfg: PipelineConfig) -> None:
             raise AnthropometryError(f"Unknown view {view!r}.", f"Use one of {av.VIEW_NAMES}.")
         if not Path(path).is_file():
             raise AnthropometryError(f"{view} photo not found: {path}", "Check the file path.")
+    if cfg.frontal_relaxed is not None and not Path(cfg.frontal_relaxed).is_file():
+        raise AnthropometryError(
+            f"frontal_relaxed photo not found: {cfg.frontal_relaxed}",
+            "Check the --frontal-relaxed file path.",
+        )
     if cfg.mesh not in MESH_MODES:
         raise AnthropometryError(f"mesh must be one of {MESH_MODES}", "Use --mesh auto|sam3d|none.")
+
+
+def _scale_relaxed_frontal(
+    a_rel: av.ViewAnalysis,
+    body: amesh.BodyMesh | None,
+    frontal: av.ViewAnalysis,
+    height_cm: float,
+) -> geo.RowScale | None:
+    if body is not None:
+        rows, heights = [], []
+        for name in (
+            "left_ear",
+            "right_ear",
+            "left_shoulder",
+            "right_shoulder",
+            "left_hip",
+            "right_hip",
+            "left_knee",
+            "right_knee",
+            "left_ankle",
+            "right_ankle",
+        ):
+            kp = a_rel.keypoints[geo.COCO[name]]
+            mhr_y = float(body.standing_kps_cm[geo.MHR[name], 1])
+            if np.isfinite(kp[0]) and kp[2] >= av.KP_CONF and mhr_y != 0.0:
+                rows.append(float(kp[1]))
+                heights.append(mhr_y)
+        sc = geo.fit_row_scale(np.array(rows), np.array(heights), source="mesh_keypoint_fit")
+        if sc is not None:
+            return sc
+    fb, fp = a_rel.check("full_body_visible"), a_rel.check("feet_planted")
+    if fb and fb.status == "pass" and fp and fp.status == "pass":
+        return silhouette_scale(a_rel, height_cm)
+    return transfer_scale(a_rel, frontal) or silhouette_scale(a_rel, height_cm)
 
 
 def run_pipeline(
@@ -1390,6 +1751,19 @@ def run_pipeline(
             view,
             models,
             path=cfg.inputs[view],
+            imgsz=cfg.imgsz,
+            mask_refine=cfg.mask_refine,
+        )
+    frontal_relaxed_img: np.ndarray | None = None
+    frontal_relaxed_analysis: av.ViewAnalysis | None = None
+    if cfg.frontal_relaxed is not None:
+        step(2, "frontal_relaxed")
+        frontal_relaxed_img = av.read_image(cfg.frontal_relaxed)
+        frontal_relaxed_analysis = av.analyze_view(
+            frontal_relaxed_img,
+            "frontal",
+            models,
+            path=cfg.frontal_relaxed,
             imgsz=cfg.imgsz,
             mask_refine=cfg.mask_refine,
         )
@@ -1608,8 +1982,18 @@ def run_pipeline(
             a.scale = silhouette_scale(a, cfg.subject.height_cm)
         else:
             a.scale = transfer_scale(a, frontal)
+    if frontal_relaxed_analysis is not None:
+        frontal_relaxed_analysis.scale = _scale_relaxed_frontal(
+            frontal_relaxed_analysis, body, frontal, cfg.subject.height_cm
+        )
     measurements, sm = assemble_measurements(
-        usable, body, mesh_values, mesh_levels, spread, cfg.subject.height_cm
+        usable,
+        body,
+        mesh_values,
+        mesh_levels,
+        spread,
+        cfg.subject.height_cm,
+        refine_accepted=bool(refine_info and refine_info.get("accepted")),
     )
     subject: SubjectBody | None = None
     if body is not None:
@@ -1730,8 +2114,26 @@ def run_pipeline(
         except Exception as exc:  # noqa: BLE001 - optional block, reported
             warnings.append(f"Regional composition not computed ({type(exc).__name__}: {exc}).")
 
-    # 8. Report -------------------------------------------------------------
+    # 8. Report & Posture Screening -----------------------------------------
     step(8, str(out_dir))
+    posture: dict[str, Any] | None = None
+    try:
+        stand_v = (
+            subject.standing
+            if subject is not None
+            else (body.standing_vertices_cm if body is not None else None)
+        )
+        posture = apost.analyze_posture(
+            usable,
+            frontal_relaxed=frontal_relaxed_analysis,
+            standing_vertices_cm=stand_v,
+            faces=body.faces if body is not None else None,
+            standing_kps_cm=body.standing_kps_cm if body is not None else None,
+            refine_info=refine_info,
+            vertical_references=cfg.vertical_references,
+        )
+    except Exception as exc:  # noqa: BLE001 - screening block is non-fatal
+        warnings.append(f"Postural screening not computed ({type(exc).__name__}: {exc}).")
     validation = (
         validate_against(
             measurements, composition, reference, subject=cfg.subject, ref_comp=ref_comp
@@ -1775,10 +2177,21 @@ def run_pipeline(
         if subject is not None:
             result["mesh"]["profile"] = subject.deformation.to_dict()
     result["regional_composition"] = regional
+    result["posture"] = posture
     if subject is not None:
         result["outputs"]["subject_obj"] = str(out_dir / "mesh" / "subject_neutral.obj")
     if regional is not None:
         result["outputs"]["regional_csv"] = str(out_dir / "regional_composition.csv")
+    if posture is not None:
+        result["outputs"]["posture_csv"] = str(out_dir / "posture.csv")
+        if frontal_relaxed_img is not None or "frontal" in images:
+            result["outputs"]["overlay_posture_frontal"] = str(
+                out_dir / "overlay_posture_frontal.png"
+            )
+        if any(v in images for v in ("lateral_left", "lateral_right")):
+            result["outputs"]["overlay_posture_lateral"] = str(
+                out_dir / "overlay_posture_lateral.png"
+            )
     write_outputs(
         out_dir,
         cfg,
@@ -1797,6 +2210,9 @@ def run_pipeline(
         uv=uv,
         vertex_rgb=vertex_rgb,
         regional=regional,
+        posture=posture,
+        frontal_relaxed_img=frontal_relaxed_img,
+        frontal_relaxed_analysis=frontal_relaxed_analysis,
     )
     return PipelineResult(out_dir, result, measurements, composition, analyses, warnings)
 
@@ -2092,6 +2508,9 @@ def write_outputs(
     uv: tuple[np.ndarray, np.ndarray] | None = None,
     vertex_rgb: np.ndarray | None = None,
     regional: dict[str, Any] | None = None,
+    posture: dict[str, Any] | None = None,
+    frontal_relaxed_img: np.ndarray | None = None,
+    frontal_relaxed_analysis: av.ViewAnalysis | None = None,
 ) -> None:
     import toml
 
@@ -2297,6 +2716,31 @@ def write_outputs(
                         c["status"],
                     ]
                 )
+            if rc_.get("visceral_fat_level") is not None:
+                w.writerow(
+                    [
+                        "bia_extra",
+                        "visceral_fat_level",
+                        "",
+                        rc_["visceral_fat_level"],
+                        "",
+                        "level",
+                        note,
+                    ]
+                )
+            if rc_.get("skeletal_muscle_pct") is not None:
+                sm_kg = rc_.get("skeletal_muscle_mass_kg")
+                w.writerow(
+                    [
+                        "bia_extra",
+                        "skeletal_muscle_pct",
+                        "",
+                        rc_["skeletal_muscle_pct"],
+                        "",
+                        "%",
+                        f"{sm_kg} kg SMM" if sm_kg is not None else note,
+                    ]
+                )
 
     views_dir = out_dir / "views"
     for v, a in analyses.items():
@@ -2377,6 +2821,34 @@ def write_outputs(
         + toml.dumps(cfg.to_toml_dict()),
         encoding="utf-8",
     )
+    if posture is not None:
+        with contextlib.suppress(Exception):
+            apost.write_posture_csv(out_dir / "posture.csv", posture)
+        vref_map = {vr[0]: vr for vr in cfg.vertical_references}
+        use_relaxed = (
+            frontal_relaxed_analysis is not None
+            and frontal_relaxed_analysis.status != "fail"
+            and frontal_relaxed_img is not None
+        )
+        pf_img = frontal_relaxed_img if use_relaxed else images.get("frontal")
+        pf_ana = frontal_relaxed_analysis if use_relaxed else analyses.get("frontal")
+        if pf_img is not None and pf_ana is not None:
+            vref_f = vref_map.get("frontal_relaxed" if use_relaxed else "frontal") or (
+                vref_map.get("frontal") if not use_relaxed else None
+            )
+            with contextlib.suppress(Exception):
+                cv2.imwrite(
+                    str(out_dir / "overlay_posture_frontal.png"),
+                    apost.draw_posture_frontal_overlay(
+                        pf_img, pf_ana, posture, vertical_ref=vref_f
+                    ),
+                )
+        with contextlib.suppress(Exception):
+            lat_ov = apost.draw_posture_lateral_overlay(
+                images, analyses, posture, vertical_refs=vref_map
+            )
+            if lat_ov is not None:
+                cv2.imwrite(str(out_dir / "overlay_posture_lateral.png"), lat_ov)
     (out_dir / "README.txt").write_text(_readme(result), encoding="utf-8")
     with contextlib.suppress(Exception):
         write_summary_figure(out_dir / "summary.png", result, analyses, images, sm)
@@ -2412,6 +2884,8 @@ def _readme(result: dict[str, Any]) -> str:
         "  mesh/subject_neutral.obj   YOUR mannequin: fitted to the silhouettes, stretched to the",
         "                             reported girths, textured with the photos (+ .mtl, subject_texture.jpg)",
         "  regional_composition.csv   DEXA-style regions (arms, legs, trunk, head, android, gynoid): MODEL",
+        "  posture.csv                photogrammetric postural screening & static 3D CoM-to-BoS proxy",
+        "  overlay_posture_*.png      frontal & lateral postural alignment overlays",
         "  mesh/measurement_geometry.json|measurement_loops.obj   where every measure lies on the body",
         "  mesh/*_fit_overlay.jpg     3D fit (green) vs silhouette (red) per photo",
         "  run_config.toml            exact settings; repeat with --config",
@@ -2513,6 +2987,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="folder with frontal/lateral_left/lateral_right/posterior images",
     )
     g.add_argument("--frontal", type=Path)
+    g.add_argument(
+        "--frontal-relaxed",
+        type=Path,
+        help="optional relaxed-arms frontal photo for postural screening",
+    )
     g.add_argument("--lateral-left", type=Path)
     g.add_argument("--lateral-right", type=Path)
     g.add_argument("--posterior", type=Path)
@@ -2552,6 +3031,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--scale-reference",
         type=parse_scale_reference,
         help="VIEW:x1,y1,x2,y2,cm known length in the person's plane",
+    )
+    d.add_argument(
+        "--vertical-reference",
+        action="append",
+        help="VIEW:x1,y1,x2,y2 true-vertical plumb reference for camera roll calibration",
     )
     r = p.add_argument_group("run")
     r.add_argument(
@@ -2628,14 +3112,29 @@ def config_from_args(args: argparse.Namespace) -> PipelineConfig:
     cli = {k: v for k, v in vars(args).items() if v not in (None, False, "")}
     merged.update(cli)
     inputs: dict[str, Path] = {}
+    relaxed_path: Path | None = None
     if merged.get("input_dir"):
         folder = Path(merged["input_dir"])
         if not folder.is_dir():
             raise AnthropometryError(f"Folder not found: {folder}", "Check --input-dir.")
         inputs.update(av.discover_views(folder))
+        relaxed_path = av.discover_relaxed_frontal(folder)
     for view in av.VIEW_NAMES:
         if merged.get(view):
             inputs[view] = Path(merged[view])
+    if merged.get("frontal_relaxed"):
+        relaxed_path = Path(merged["frontal_relaxed"])
+    raw_vref = merged.get("vertical_reference")
+    vrefs: list[tuple[str, float, float, float, float]] = []
+    if raw_vref:
+        items = [raw_vref] if isinstance(raw_vref, str) else list(raw_vref)
+        for item in items:
+            try:
+                vrefs.extend(apost.parse_vertical_reference(str(item)))
+            except ValueError as exc:
+                raise AnthropometryError(
+                    str(exc), "Use VIEW:x1,y1,x2,y2 (e.g. frontal:100,40,100,900)."
+                ) from exc
     missing = [k for k in ("sex", "age", "mass_kg", "height_cm") if merged.get(k) in (None, "")]
     if missing:
         raise AnthropometryError(
@@ -2651,6 +3150,8 @@ def config_from_args(args: argparse.Namespace) -> PipelineConfig:
             float(merged["height_cm"]),
             str(merged.get("subject_id", "")),
         ),
+        frontal_relaxed=relaxed_path,
+        vertical_references=tuple(vrefs),
         depth_model=str(merged["depth_model"]),
         seg_model=str(merged["seg_model"]),
         pose_model=str(merged["pose_model"]),
@@ -2689,6 +3190,8 @@ def cli_command(cfg: PipelineConfig) -> list[str]:
     }
     for view, path in cfg.inputs.items():
         cmd += [flag[view], str(path)]
+    if cfg.frontal_relaxed is not None:
+        cmd += ["--frontal-relaxed", str(cfg.frontal_relaxed)]
     s = cfg.subject
     cmd += [
         "--height-cm",
@@ -2726,6 +3229,8 @@ def cli_command(cfg: PipelineConfig) -> list[str]:
     if cfg.scale_reference:
         v, x1, y1, x2, y2, cm = cfg.scale_reference
         cmd += ["--scale-reference", f"{v}:{x1:g},{y1:g},{x2:g},{y2:g},{cm:g}"]
+    for v, x1, y1, x2, y2 in cfg.vertical_references:
+        cmd += ["--vertical-reference", f"{v}:{x1:g},{y1:g},{x2:g},{y2:g}"]
     if cfg.include_volume:
         cmd.append("--include-volume")
     if cfg.force:
@@ -2786,6 +3291,13 @@ def print_result_summary(res: PipelineResult) -> None:
     if rc_reg.get("anchor"):
         a_ = rc_reg["anchor"]
         print(f"DEXA-style regions anchored on: {a_['source']} {a_['body_fat_pct']} % fat")
+    post = r.get("posture") or {}
+    if post.get("metrics"):
+        print(f"{post.get('title_en', 'Postural Screening')}:")
+        for m in post["metrics"]:
+            fl = f" [{','.join(m['flags'])}]" if m.get("flags") else ""
+            val_s = str(m["value"]) if m["unit"] == "bool" else f"{m['value']:+.1f} ± {m['sd']:.1f}"
+            print(f"  {m['id']:28s} {val_s:>14s} {m['unit']:4s} {m['confidence']:6s}{fl}")
     for w in r["warnings"]:
         print(f"  ! {w}")
     print(f"Output: {res.output_dir}")
@@ -2899,6 +3411,7 @@ def build_window(root: Any) -> None:
         found = av.discover_views(d)
         for v in av.VIEW_NAMES:
             paths[v].set(str(found.get(v, "")))
+        relaxed_var.set(str(av.discover_relaxed_frontal(d) or ""))
         if not found:
             messagebox.showwarning(
                 "No photos found",
@@ -2910,8 +3423,21 @@ def build_window(root: Any) -> None:
         ttk.Label(box, text=labels[v], width=18).grid(row=i, column=0, sticky="w")
         ttk.Entry(box, textvariable=paths[v], width=70).grid(row=i, column=1, sticky="we", padx=4)
         ttk.Button(box, text="...", width=3, command=lambda v=v: pick(v)).grid(row=i, column=2)
+    relaxed_var = tk.StringVar()
+
+    def pick_relaxed() -> None:
+        f = filedialog.askopenfilename(
+            title="Frontal relaxed (posture) photo",
+            filetypes=[("Images", " ".join(f"*{e}" for e in av.IMAGE_EXTS)), ("All", "*.*")],
+        )
+        if f:
+            relaxed_var.set(f)
+
+    ttk.Label(box, text="Frontal relaxed (opt)", width=18).grid(row=4, column=0, sticky="w")
+    ttk.Entry(box, textvariable=relaxed_var, width=70).grid(row=4, column=1, sticky="we", padx=4)
+    ttk.Button(box, text="...", width=3, command=pick_relaxed).grid(row=4, column=2)
     ttk.Button(box, text="Load folder...", command=load_folder).grid(
-        row=4, column=1, sticky="w", pady=4
+        row=5, column=1, sticky="w", pady=4
     )
 
     subj = ttk.LabelFrame(frm, text="Subject", padding=8)
@@ -2988,7 +3514,15 @@ def build_window(root: Any) -> None:
     adv.pack(fill="x", pady=6)
     av_vars = {
         k: tk.StringVar()
-        for k in ("calib_yaml", "distance", "focal", "fov", "scale_ref", "reference")
+        for k in (
+            "calib_yaml",
+            "distance",
+            "focal",
+            "fov",
+            "scale_ref",
+            "reference",
+            "vertical_ref",
+        )
     }
     adv_rows = (
         ("calib_yaml", "Depth calib.yaml"),
@@ -2997,6 +3531,7 @@ def build_window(root: Any) -> None:
         ("fov", "Horizontal FOV (deg)"),
         ("scale_ref", "Scale reference VIEW:x1,y1,x2,y2,cm"),
         ("reference", "Reference (tape, BIA/DXA) .toml"),
+        ("vertical_ref", "Vertical ref VIEW:x1,y1,x2,y2"),
     )
     for i, (key, text) in enumerate(adv_rows):
         ttk.Label(adv, text=text).grid(row=i // 2, column=(i % 2) * 2, sticky="w")
@@ -3005,14 +3540,14 @@ def build_window(root: Any) -> None:
         )
     vol_var = tk.BooleanVar(value=False)
     ttk.Checkbutton(adv, text="Include experimental volume method", variable=vol_var).grid(
-        row=3, column=0, columnspan=2, sticky="w"
+        row=4, column=0, columnspan=2, sticky="w"
     )
     anchor_var = tk.BooleanVar(value=True)
     ttk.Checkbutton(
         adv,
         text="DEXA-style regions from the reference body fat (when given)",
         variable=anchor_var,
-    ).grid(row=3, column=2, columnspan=2, sticky="w")
+    ).grid(row=4, column=2, columnspan=2, sticky="w")
 
     run_box = ttk.Frame(frm)
     run_box.pack(fill="x", pady=4)
@@ -3046,6 +3581,14 @@ def build_window(root: Any) -> None:
             cfg = PipelineConfig(
                 inputs=inputs,
                 subject=subject,
+                frontal_relaxed=Path(relaxed_var.get().strip())
+                if relaxed_var.get().strip()
+                else None,
+                vertical_references=tuple(
+                    apost.parse_vertical_reference(av_vars["vertical_ref"].get().strip())
+                )
+                if av_vars["vertical_ref"].get().strip()
+                else (),
                 depth_model=depth_var.get(),
                 imgsz=int(imgsz_var.get()),
                 mesh="auto" if mesh_var.get() else "none",
@@ -3195,6 +3738,13 @@ def results_window(root: Any, res: PipelineResult, *, show: bool = True) -> Any:
         )
         lines.append(f"{e['equation']:34s} {state}{'  [ensemble]' if e['in_ensemble'] else ''}")
     lines += ["", "Indices: " + ", ".join(f"{k}={v}" for k, v in res.result["indices"].items())]
+    post = res.result.get("posture") or {}
+    if post.get("metrics"):
+        lines += ["", f"{post.get('title_en', 'Postural Screening')}:"]
+        for m in post["metrics"]:
+            fl = f"  [{','.join(m['flags'])}]" if m.get("flags") else ""
+            val_s = str(m["value"]) if m["unit"] == "bool" else f"{m['value']:+.1f} ± {m['sd']:.1f}"
+            lines.append(f"  {m['id']:28s} {val_s} {m['unit']} ({m['confidence']}){fl}")
     txt.insert("1.0", "\n".join(lines))
     txt.pack(fill="both", expand=True)
     tab3 = ttk.Frame(nb)
