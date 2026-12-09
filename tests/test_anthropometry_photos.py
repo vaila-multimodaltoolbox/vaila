@@ -648,3 +648,114 @@ def test_reference_anchor_flag_round_trip(tmp_path):
         ap.config_from_args(ap.build_parser().parse_args(ap.cli_command(cfg)[4:])).anchor_reference
         is False
     )
+
+
+def test_reference_template_includes_wrists_and_bia_extra_fields(tmp_path):
+    assert "wrist_circ_r" in ap.REFERENCE_TEMPLATE and "wrist_circ_l" in ap.REFERENCE_TEMPLATE
+    ref_path = tmp_path / "ref_bia_extra.toml"
+    ref_path.write_text(
+        '[subject]\nid = "P1"\nsex = "female"\nage_years = 27\nmass_kg = 61.7\nheight_cm = 160.0\n'
+        "[tape_cm]\nwrist_circ_r = 15.0\nwrist_circ_l = 15.0\n"
+        '[composition]\nmethod = "BIA"\nbody_fat_pct = 35.6\n'
+        "[composition_extra]\nvisceral_fat_level = 4.0\nskeletal_muscle_pct = 28.0\n",
+        encoding="utf-8",
+    )
+    loaded = ap.load_reference(ref_path)
+    assert loaded["tape_cm"]["wrist_circ_r"] == 15.0
+    assert loaded["composition"]["visceral_fat_level"] == 4.0
+    assert loaded["composition"]["skeletal_muscle_pct"] == 28.0
+    rc = ap.reference_composition(loaded, bc.SubjectInfo("female", 27.0, 61.7, 160.0, "P1"))
+    assert rc is not None
+    assert rc["visceral_fat_level"] == 4.0
+    assert rc["skeletal_muscle_pct"] == 28.0
+    assert rc["skeletal_muscle_mass_kg"] == pytest.approx(0.28 * 61.7, abs=0.01)
+    assert any(c["id"] == "skeletal_muscle_lt_ffm" and c["status"] == "pass" for c in rc["checks"])
+
+
+def test_medial_thigh_contact_and_unobserved_axis_sd():
+    # Two thighs touching at x=300 at mid-thigh (s=0.5), separated below (s=0.75)
+    m = np.zeros((H, W), bool)
+    m[100:520, 240:360] = True
+    m[520:700, 245:355] = True  # touching upper/mid thighs (110 px total -> 55 px each)
+    m[700:950, 250:290] = True  # separated below
+    m[700:950, 310:350] = True
+    kp = _kps(
+        left_shoulder=(350, 230),
+        right_shoulder=(250, 230),
+        left_hip=(330, 520),
+        right_hip=(270, 520),
+        left_knee=(328, 740),
+        right_knee=(272, 740),
+        left_ankle=(328, 950),
+        right_ankle=(272, 950),
+    )
+    a = av.ViewAnalysis(
+        view="frontal",
+        path=ap.Path("frontal.png"),
+        image_shape=(H, W),
+        mask=m,
+        keypoints=kp,
+        bbox=(240, 100, 360, 950),
+        scale=geo.RowScale(5.0, 960.0, 10, 1.0, "test"),
+    )
+    sm = ap.SilhouetteMeasurer({"frontal": a}, None)
+    sil = sm.limb_width("frontal", "left_hip", "left_knee", 0.5, "thigh_l")
+    assert sil is not None
+    assert "medial_thigh_contact" in sil.flags
+    assert sil.value == pytest.approx(55.0 / 5.0, rel=0.05)
+
+    # Single-axis fusion must propagate unobserved orthogonal aspect-ratio uncertainty
+    sec = _section()
+    m_both = ap.fuse_girth(
+        "thigh_mid_circ_l", sec, {}, ap.SilValue(30.0, 0.3), ap.SilValue(20.0, 0.3)
+    )
+    m_one = ap.fuse_girth("thigh_mid_circ_l", sec, {}, ap.SilValue(30.0, 0.3), None)
+    assert m_one.uncertainty > m_both.uncertainty
+
+    # Unrefined mesh without silhouette correction flags unverified_by_silhouette and raises SD
+    m_unverified = ap.fuse_girth("thigh_mid_circ_l", sec, {}, None, None, refine_accepted=False)
+    assert "unverified_by_silhouette" in m_unverified.flags
+    assert m_unverified.confidence != "high"
+    assert m_unverified.uncertainty >= ap.MESH_UNREFINED_LIMB_SD_FLOOR * sec.value_cm
+
+
+def test_lateral_limb_depth_stagger_guard():
+    # Lateral mask with aligned legs (ankle x diff = 2 px -> accepted) vs staggered (diff = 60 px -> skipped)
+    m = np.zeros((H, W), bool)
+    m[500:950, 270:330] = True  # 60 px depth = 12 cm at 5 px/cm
+    kp_ok = _kps(
+        left_hip=(300, 520),
+        left_knee=(300, 740),
+        left_ankle=(300, 950),
+        right_ankle=(302, 950),
+    )
+    a_ok = av.ViewAnalysis(
+        view="lateral_right",
+        path=ap.Path("lateral_right.png"),
+        image_shape=(H, W),
+        mask=m,
+        keypoints=kp_ok,
+        bbox=(270, 500, 330, 950),
+        scale=geo.RowScale(5.0, 960.0, 10, 1.0, "test"),
+    )
+    sm_ok = ap.SilhouetteMeasurer({"lateral_right": a_ok}, None)
+    d_ok = sm_ok.limb_lateral_depth("left", "knee", "ankle", 0.3, "calf_l")
+    assert d_ok is not None and d_ok.value == pytest.approx(12.0, rel=0.05)
+
+    kp_stag = _kps(
+        left_hip=(300, 520),
+        left_knee=(300, 740),
+        left_ankle=(270, 950),
+        right_ankle=(330, 950),
+    )
+    a_stag = av.ViewAnalysis(
+        view="lateral_right",
+        path=ap.Path("lateral_right.png"),
+        image_shape=(H, W),
+        mask=m,
+        keypoints=kp_stag,
+        bbox=(270, 500, 330, 950),
+        scale=geo.RowScale(5.0, 960.0, 10, 1.0, "test"),
+    )
+    sm_stag = ap.SilhouetteMeasurer({"lateral_right": a_stag}, None)
+    assert sm_stag.limb_lateral_depth("left", "knee", "ankle", 0.3, "calf_l") is None

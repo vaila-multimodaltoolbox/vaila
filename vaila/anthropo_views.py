@@ -12,7 +12,7 @@ Please see AUTHORS for contributors.
 Author: Paulo Santiago
 Version: 0.4.19
 Created: 27 November 2026
-Update Date: 27 November 2026
+Update Date: 09 December 2026
 
 ================================================================================
 Description
@@ -103,6 +103,14 @@ VIEW_ALIASES: dict[str, tuple[str, ...]] = {
     ),
     "posterior": ("posterior", "back", "costas", "rear", "dorsal"),
 }
+RELAXED_FRONTAL_ALIASES: tuple[str, ...] = (
+    "frontal_relaxed",
+    "front_relaxed",
+    "frente_relaxada",
+    "frente_relaxado",
+    "frontal_relaxada",
+    "frontal_relaxado",
+)
 IMAGE_EXTS = (".png", ".jpg", ".jpeg", ".bmp", ".tif", ".tiff", ".webp")
 
 DEFAULT_DEPTH_MODEL = "yolo26l-depth.pt"
@@ -227,8 +235,28 @@ def _tokens(stem: str) -> list[str]:
     return [t for t in re.split(r"[\s_\-\.]+", stem.lower()) if t]
 
 
+def is_relaxed_frontal_filename(path: Path | str) -> bool:
+    """Return True if *path* announces a relaxed-arms frontal posture photo."""
+    stem = Path(path).stem.lower()
+    if stem in RELAXED_FRONTAL_ALIASES:
+        return True
+    tokens = _tokens(stem)
+    joined = "_".join(tokens)
+    for alias in RELAXED_FRONTAL_ALIASES:
+        alias_tokens = alias.split("_")
+        n = len(alias_tokens)
+        for i in range(len(tokens) - n + 1):
+            if tokens[i : i + n] == alias_tokens:
+                return True
+        if alias in joined:
+            return True
+    return False
+
+
 def view_of_filename(path: Path | str) -> str | None:
     """Which view a file name announces (``frontal.png``, ``costas.jpg``, ``P01_lado_esq.png``...)."""
+    if is_relaxed_frontal_filename(path):
+        return None
     stem = Path(path).stem.lower()
     for view, aliases in VIEW_ALIASES.items():
         if stem in aliases:
@@ -258,6 +286,21 @@ def discover_views(folder: Path | str) -> dict[str, Path]:
         if view is not None and view not in found:
             found[view] = path
     return found
+
+
+def discover_relaxed_frontal(folder: Path | str) -> Path | None:
+    """Return the first relaxed-arms frontal posture image in *folder*, if present."""
+    root = Path(folder)
+    if not root.is_dir():
+        return None
+    for path in sorted(root.iterdir()):
+        if (
+            path.is_file()
+            and path.suffix.lower() in IMAGE_EXTS
+            and is_relaxed_frontal_filename(path)
+        ):
+            return path
+    return None
 
 
 def read_image(path: Path | str) -> np.ndarray:
@@ -410,6 +453,15 @@ def refine_mask_grabcut(
     gc[outer > 0] = cv2.GC_PR_BGD
     gc[m > 0] = cv2.GC_PR_FGD
     gc[core > 0] = cv2.GC_FGD
+    # Preserve narrow background corridors separating distinct foreground runs
+    # (e.g. inner thigh gap, arm-to-trunk gap) so GrabCut does not bridge limbs.
+    horiz_k = cv2.getStructuringElement(cv2.MORPH_RECT, (4 * band_px + 1, 1))
+    corridor = (cv2.morphologyEx(m, cv2.MORPH_CLOSE, horiz_k) > 0) & (m == 0)
+    k3 = np.ones((1, 3), np.uint8)
+    eroded_corridor = cv2.erode(corridor.astype(np.uint8), k3)
+    thin_gap = corridor & (cv2.dilate(eroded_corridor, k3) == 0)
+    separator_mask = (eroded_corridor > 0) | thin_gap
+    gc[separator_mask] = cv2.GC_BGD
     ys, xs = np.nonzero(outer)
     pad = 4 * band_px
     y0, y1 = max(0, ys.min() - pad), min(m.shape[0], ys.max() + pad + 1)
@@ -420,6 +472,7 @@ def refine_mask_grabcut(
     cv2.grabCut(image[y0:y1, x0:x1], sub, (0, 0, 0, 0), bgd, fgd, iterations, cv2.GC_INIT_WITH_MASK)
     refined = np.zeros(m.shape, dtype=bool)
     refined[y0:y1, x0:x1] = (sub == cv2.GC_FGD) | (sub == cv2.GC_PR_FGD)
+    refined[separator_mask] = False
     # Keep the components that hold part of the original core (drops background blobs;
     # an arm held away from the trunk is its own component and stays).
     n, labels = cv2.connectedComponents(refined.astype(np.uint8))

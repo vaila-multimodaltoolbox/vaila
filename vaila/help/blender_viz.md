@@ -6,8 +6,8 @@
 |-------|--------|
 | **Category** | Visualization |
 | **File** | `vaila/blender_viz.py` |
-| **Version** | 0.3.99 |
-| **Updated** | 05 August 2026 |
+| **Version** | 0.4.19 |
+| **Updated** | 09 December 2026 |
 | **Author** | Paulo Santiago |
 | **GUI** | Yes — Frame C → Visualization → **Animation Blender** (`C_C_r4_c1`) |
 | **CLI** | Yes — `uv run python -m vaila.blender_viz -i RUN_DIR` |
@@ -29,8 +29,9 @@ Every *rec3d* run — from both `rec3d.py` (per-frame DLT) and `rec3d_one_dlt3d.
 | Selection | Behaviour |
 |---|---|
 | A *rec3d* run directory | Uses the newest `*_blender_skeleton_viz.py` inside it |
+| A SAM3+DINOv3 **Visualize ID** folder (`*_visualized_id_*`) | Same button. A camera-frame mesh (+Y down) is stood up on Blender Z before launch |
 | A run directory with **no** script | Rebuilds one from the run's own files (see below) |
-| The `*_blender_skeleton_viz.py` file itself | Uses it directly |
+| The `*_blender_skeleton_viz.py` file itself | Uses it directly. A stale camera-frame script is rebuilt first |
 
 ### Rebuilding a missing script
 
@@ -93,6 +94,16 @@ uv run python -m vaila.blender_viz -i RUN_DIR --background
 Running with no `-i` opens the GUI dialogs. The GUI prints the equivalent CLI on launch with the `>>` prefix, so any run can be repeated headlessly.
 
 ---
+
+## Camera-frame meshes (+Y down)
+
+SAM3+DINOv3 Visualize ID writes metres in the camera frame: X right, **+Y down**, Z depth. Blender's ground is the XY plane and its vertical is Z, so that mesh lands on its side.
+
+Animation Blender detects that frame (the folder README says `Camera-frame mono (+Y down)`, or the MHR70 ankles sit in +Y relative to the nose while the head is not above the feet on Z) and regenerates the companion before opening Blender. The companion rotates each vertex with `(x, y, z) → (x, z, −y)` — the same right-handed map as the mkvis3d `monocular_vaila` preset. X is unchanged, so anatomical left and right stay put. The feet are not moved to Z = 0; the camera origin and the metres of the motion stay.
+
+A folder written by `monocular_dlt_align` or `monocular_planar_align` is already Z-up. Those runs keep the raw mesh and the BVH that Blender's importer already stands up. A companion that already contains `AXIS_CORRECTION = 'monocular_y_down'` is not rewritten.
+
+Stop Motion OBJ loads `meshes_obj/` as written and does not convert axes. Use this button, or run the companion script, for the upright view.
 
 ## Notes
 

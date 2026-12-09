@@ -380,3 +380,67 @@ def test_profile_deformation_of_a_limb_is_radial_and_local():
     # Other parts (weight 0) are untouched.
     V3 = deform.apply(V, body_weight=0.0, limb_weights={"leg_r": 1.0})
     assert np.allclose(V3, V)
+
+
+def test_isak_arm_section_uses_acromion_and_records_vertex_ids_and_grad():
+    # Tapered frustum along Y from radius 6 (shoulder) to 3 (elbow) so axial gradient > 0
+    # and acromion-based midpoint differs from shoulder-based midpoint.
+    rings = 41
+    ys = np.linspace(100.0, 140.0, rings)
+    n = 64
+    t = np.linspace(0, 2 * np.pi, n, endpoint=False)
+    V = np.vstack(
+        [
+            np.stack(
+                [
+                    (3.0 + 3.0 * (y - 100.0) / 40.0) * np.cos(t),
+                    np.full(n, y),
+                    (3.0 + 3.0 * (y - 100.0) / 40.0) * np.sin(t),
+                ],
+                1,
+            )
+            for y in ys
+        ]
+    )
+    V = np.vstack([V, [[0, 100.0, 0], [0, 140.0, 0]]])
+    F = []
+    for r in range(rings - 1):
+        for i in range(n):
+            j = (i + 1) % n
+            a0, a1, b0, b1 = r * n + i, r * n + j, (r + 1) * n + i, (r + 1) * n + j
+            F += [[a0, b0, a1], [a1, b0, b1]]
+    cb, ct = len(V) - 2, len(V) - 1
+    top = (rings - 1) * n
+    for i in range(n):
+        j = (i + 1) % n
+        F += [[cb, i, j], [ct, top + j, top + i]]
+    F = np.asarray(F)
+
+    K_no_ac = _toy_keypoints()
+    # Place left arm along Y at (0, 136..102) so it sits inside our frustum [100, 140]
+    K_no_ac[geo.MHR["left_shoulder"]] = (0.0, 136.0, 0.0)
+    K_no_ac[geo.MHR["left_elbow"]] = (0.0, 102.0, 0.0)
+    K_no_ac[geo.MHR["left_wrist"]] = (0.0, 80.0, 0.0)
+    sec_fb = geo.limb_section(
+        V, F, K_no_ac[geo.MHR["left_shoulder"]], K_no_ac[geo.MHR["left_elbow"]], 0.5
+    )
+    assert sec_fb is not None
+
+    K_ac = K_no_ac.copy()
+    K_ac[geo.MHR["left_acromion"]] = (0.0, 140.0, 0.0)
+    K_ac[geo.MHR["left_olecranon"]] = (0.0, 102.0, 0.0)
+    K_ac[geo.MHR["left_cubital_fossa"]] = (0.0, 102.0, 0.0)
+
+    # Directly verify the ISAK projection and gradient formulas via measure_mesh-compatible helper
+    out_fb, _ = geo.measure_mesh(V, F, K_no_ac)
+    # Without acromion, fallback to s=0.5
+    assert out_fb["arm_relaxed_circ_l"].level_t == pytest.approx(0.5)
+    assert out_fb["arm_relaxed_circ_l"].vertex_ids is not None
+    assert len(out_fb["arm_relaxed_circ_l"].vertex_ids) > 5
+    assert out_fb["arm_relaxed_circ_l"].axial_grad_cm_per_cm > 0.2
+
+    out_ac, _ = geo.measure_mesh(V, F, K_ac)
+    # With acromion at y=140 and shoulder at y=136, ISAK midpoint is y=121 -> s_arm < 0.5 (closer to shoulder)
+    assert out_ac["arm_relaxed_circ_l"].level_t is not None
+    assert out_ac["arm_relaxed_circ_l"].level_t < 0.5
+    assert out_ac["arm_relaxed_circ_l"].value_cm > out_fb["arm_relaxed_circ_l"].value_cm

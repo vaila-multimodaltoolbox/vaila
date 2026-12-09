@@ -382,6 +382,12 @@ def test_visualize_selected_id_exports_mesh_when_requested(tmp_path: Path) -> No
     ]
     readme = (output / "README_sam3dinov3_selected_id.txt").read_text(encoding="utf-8")
     assert "Stop Motion OBJ" in readme
+    assert "Animation Blender" in readme
+    companions = list(output.glob("*_blender_skeleton_viz.py"))
+    assert len(companions) == 1
+    companion = companions[0].read_text(encoding="utf-8")
+    assert "AXIS_CORRECTION = 'monocular_y_down'" in companion
+    assert "coords.extend((x, z, -y))" in companion
 
 
 def test_legacy_p1_marker_header_rebases_to_p0(tmp_path: Path) -> None:

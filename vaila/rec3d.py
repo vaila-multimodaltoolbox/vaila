@@ -10,9 +10,9 @@ Please see AUTHORS for contributors.
 
 ================================================================================
 Author: Paulo Santiago
-Version: 0.4.15
+Version: 0.4.19
 Created: August 03, 2025
-Last Updated: 06 November 2026
+Last Updated: 09 December 2026
 
 Description:
     Batch 3D reconstruction using per-frame Direct Linear Transformation (DLT3D)
@@ -480,6 +480,143 @@ def find_unreconstructed_markers(rec3d_df):
     return missing
 
 
+# Camera-frame SAM3 / DINOv3 / Sapiens2: X right, +Y down, Z depth.
+# Same right-handed map as the mkvis3d ``monocular_vaila`` preset
+# (axial −Y, AP +Z). A bare (x, z, y) swap is a reflection and mirrors L/R.
+AXIS_CORRECTION_MONOCULAR = "monocular_y_down"
+
+
+def monocular_camera_to_blender(x, y, z):
+    """Map one camera-frame point onto Blender's Z-up world.
+
+    ``(x, y, z) → (x, z, −y)``. X (right) is unchanged, camera Z becomes
+    Blender's forward Y, and −Y becomes the vertical. The origin stays
+    where the camera reconstruction put it; this does not drop the feet
+    onto Z = 0.
+    """
+    return (float(x), float(z), float(-y))
+
+
+def _splice_monocular_y_down_companion(config, body):
+    """Return the companion text with the camera-frame axis fix applied.
+
+    The default (lab DLT) script is left byte-for-byte alone. This only
+    runs when ``axis_correction`` is ``monocular_y_down``.
+    """
+    vertex_old = (
+        "                x, y, z = (float(v) for v in line.split()[1:4])\n"
+        "                coords.extend((x, y, z))"
+    )
+    vertex_new = (
+        "                x, y, z = (float(v) for v in line.split()[1:4])\n"
+        "                # monocular_y_down: (x, y_down, z_depth) -> Blender (x, z, -y)\n"
+        "                coords.extend((x, z, -y))"
+    )
+    read_old = (
+        "    The mesh files are written in the RAW (x, y, z) DLT/world frame -- no\n"
+        "    conversion needed here, because that is already where the skeleton ends\n"
+        "    up once Blender's BVH importer applies ITS OWN default axis conversion\n"
+        "    (see import_bvh_if_needed()). Reading the raw floats straight through\n"
+        "    rather than leaning on an importer's axis settings is what keeps the\n"
+        "    mesh on the skeleton regardless of which Blender OBJ importer a user\n"
+        "    might otherwise reach for by hand."
+    )
+    read_new = (
+        "    Camera-frame meshes are X right, +Y down, Z depth. Each vertex is\n"
+        "    rotated to Blender Z-up with (x, z, -y) before the shape keys — the\n"
+        "    mkvis3d monocular_vaila map (axial -Y, AP +Z). X is unchanged, so\n"
+        "    left and right stay put. A raw camera BVH is stood up to the same\n"
+        "    frame in import_bvh_if_needed()."
+    )
+    stand_fn = '''def _stand_camera_bvh_upright(armature):
+    """Finish Blender's default BVH map so a Y-down camera armature stands up.
+
+    The importer (axis_forward='-Z', axis_up='Y') sends (x, y, z) to
+    (x, -z, y). A 180 degree rotation about X then sends that to
+    (x, z, -y), the same place _read_obj puts the mesh.
+    """
+    if armature is None:
+        return
+    armature.rotation_mode = 'XYZ'
+    armature.rotation_euler = (3.141592653589793, 0.0, 0.0)
+
+
+'''
+    already_old = (
+        "        print(f\"BVH armature already present: '{existing.name}' (not re-importing)\")\n"
+        "        return existing"
+    )
+    already_new = (
+        "        print(f\"BVH armature already present: '{existing.name}' (not re-importing)\")\n"
+        "        _stand_camera_bvh_upright(existing)\n"
+        "        return existing"
+    )
+    imported_old = (
+        "    armature = find_bvh_armature()\n"
+        '    print(f"BVH imported: {os.path.basename(BVH_PATH)}")\n'
+        "    return armature"
+    )
+    imported_new = (
+        "    armature = find_bvh_armature()\n"
+        '    print(f"BVH imported: {os.path.basename(BVH_PATH)}")\n'
+        "    _stand_camera_bvh_upright(armature)\n"
+        "    return armature"
+    )
+    config_old = (
+        "#   * The .obj files are written in the RAW (x, y, z) DLT/world frame --\n"
+        "#     the same one the BVH ends up in once Blender's BVH importer applies\n"
+        "#     ITS OWN default axis conversion. A mesh-sequence add-on with no axis\n"
+        "#     controls (Stop Motion OBJ / OBJSequence) needs exactly this to line up\n"
+        "#     with the BVH out of the box. Blender's OWN File > Import > Wavefront\n"
+        "#     (.obj) dialog, by contrast, DOES convert by default and would move the\n"
+        "#     mesh away from the skeleton unless its axes are overridden to Forward\n"
+        "#     Y / Up Z. This script reads the raw floats itself with no conversion,\n"
+        "#     so no dialog setting can get it wrong either way."
+    )
+    config_new = (
+        "#   * The .obj files are camera-frame (X right, +Y down, Z depth).\n"
+        "#     This script rotates each vertex to Blender Z-up with (x, z, -y)\n"
+        "#     — axial -Y, AP +Z, X unchanged — before the shape keys. A raw\n"
+        "#     camera BVH is stood up to the same frame with Rx(180) after\n"
+        "#     Blender's default importer. Stop Motion OBJ does not convert axes."
+    )
+    report_old = (
+        "    # the raw floats itself with no conversion, so Vaila_Mesh is always\n"
+        "    # right -- but a leftover manual import stays in the scene next to it.\n"
+    )
+    report_new = (
+        "    # each vertex as (x, z, -y), so Vaila_Mesh stands upright. A leftover\n"
+        "    # manual import stays in the scene next to it.\n"
+    )
+    replacements = (
+        (body, vertex_old, vertex_new, "vertex map"),
+        (None, read_old, read_new, "_read_obj docstring"),
+        (None, already_old, already_new, "existing-armature return"),
+        (None, imported_old, imported_new, "fresh BVH import"),
+        (None, report_old, report_new, "scene-report comment"),
+    )
+    # First slot is applied to `body`; the rest chain on the updated body.
+    updated = body
+    for _text, old, new, label in replacements:
+        count = updated.count(old)
+        if count != 1:
+            raise RuntimeError(
+                f"monocular_y_down companion template lost its {label} anchor ({count} hits)"
+            )
+        updated = updated.replace(old, new, 1)
+    import_anchor = "def import_bvh_if_needed():"
+    if updated.count(import_anchor) != 1:
+        raise RuntimeError("monocular_y_down companion template lost import_bvh_if_needed()")
+    updated = updated.replace(import_anchor, stand_fn + import_anchor, 1)
+    if config.count(config_old) != 1:
+        raise RuntimeError("monocular_y_down companion template lost its config-comment anchor")
+    config = config.replace(config_old, config_new, 1)
+    if not config.endswith("\n"):
+        config += "\n"
+    config += "AXIS_CORRECTION = 'monocular_y_down'\n"
+    return config, updated
+
+
 def generate_blender_companion_script(
     output_dir,
     file_base,
@@ -488,10 +625,18 @@ def generate_blender_companion_script(
     n_frames=None,
     mesh_dir=None,
     unreconstructed_markers=None,
+    axis_correction=None,
 ):
     """
     Generates a Python script to be run inside Blender that imports this
     reconstruction **already aligned** and draws the skeleton bones.
+
+    ``axis_correction="monocular_y_down"`` rotates a camera-frame mesh
+    (X right, +Y down, Z depth) onto Blender Z-up with ``(x, z, -y)``
+    before the shape keys, and stands a raw camera BVH up with a 180°
+    rotation about X after Blender's default importer. Leave it unset for
+    a lab DLT run that is already Z-up: the emitted script stays the
+    raw-mesh one and does not mention the monocular correction.
 
     Why the script does the importing instead of just drawing bones: Blender's
     BVH importer defaults to ``update_scene_fps=False`` and
@@ -520,6 +665,8 @@ def generate_blender_companion_script(
             that were never reconstructed in this trial. Connections touching
             them are dropped, so no bone is drawn to a marker parked on the
             world origin.
+        axis_correction: ``None`` for a lab reconstruction already in Z-up,
+            or ``"monocular_y_down"`` for a camera-frame mesh (+Y down).
     """
     import json
     import os
@@ -1045,6 +1192,17 @@ def main():
 
 main()
 '''
+
+    correction = axis_correction.strip() if isinstance(axis_correction, str) else axis_correction
+    if correction == "":
+        correction = None
+    if correction not in (None, AXIS_CORRECTION_MONOCULAR):
+        raise ValueError(
+            f"Unknown axis_correction {axis_correction!r}; "
+            f"expected None or {AXIS_CORRECTION_MONOCULAR!r}."
+        )
+    if correction == AXIS_CORRECTION_MONOCULAR:
+        config, body = _splice_monocular_y_down_companion(config, body)
 
     script_content = config + body
 

@@ -12,7 +12,7 @@ Please see AUTHORS for contributors.
 Author: Paulo Santiago
 Version: 0.4.19
 Created: 27 November 2026
-Update Date: 28 November 2026
+Update Date: 09 December 2026
 
 ================================================================================
 Description
@@ -89,6 +89,10 @@ MHR = {
     "right_wrist": 41,
     "left_middle_tip": 50,
     "left_wrist": 62,
+    "left_olecranon": 63,
+    "right_olecranon": 64,
+    "left_cubital_fossa": 65,
+    "right_cubital_fossa": 66,
     "left_acromion": 67,
     "right_acromion": 68,
     "neck": 69,
@@ -805,6 +809,8 @@ class MeshSection:
     level_t: float | None = None
     flags: list[str] = field(default_factory=list)
     basis: np.ndarray | None = None  # (2, 3) in-plane axes of ``hull``
+    vertex_ids: np.ndarray | None = None
+    axial_grad_cm_per_cm: float = 0.0
 
     def loop_3d(self) -> np.ndarray | None:
         """The tape polygon back in the body frame, ``(k, 3)`` (for drawing)."""
@@ -1040,6 +1046,12 @@ def measure_mesh(
 
         if mode == "fixed":
             t_used, sec = lo, at(lo)
+            if sec is not None:
+                y0 = level_y(frame, lo)
+                sec_hi = trunk_section(V, F, K, y0 + 1.0)
+                sec_lo = trunk_section(V, F, K, y0 - 1.0)
+                if sec_hi is not None and sec_lo is not None:
+                    sec.axial_grad_cm_per_cm = abs(sec_hi.value_cm - sec_lo.value_cm) / 2.0
         else:
             t_used, sec = _search(at, lo, hi, mode)
         if sec is not None:
@@ -1064,9 +1076,30 @@ def measure_mesh(
         s0 = side[0]
         sh, el, wr = _kp(K, f"{side}_shoulder"), _kp(K, f"{side}_elbow"), _kp(K, f"{side}_wrist")
         hp, kn, an = _kp(K, f"{side}_hip"), _kp(K, f"{side}_knee"), _kp(K, f"{side}_ankle")
-        # Mid acromiale-radiale, approximated on the shoulder-elbow joint axis.
-        sec = limb_section(V, F, sh, el, 0.5)
+        # Mid acromiale-radiale (ISAK): project midpoint onto the humerus shaft axis
+        # when superficial bony landmarks are populated; fallback to shoulder->elbow 0.5.
+        ac = _kp(K, f"{side}_acromion")
+        ole = _kp(K, f"{side}_olecranon")
+        cub = _kp(K, f"{side}_cubital_fossa")
+        if float(np.linalg.norm(ac)) > 1e-6:
+            radiale = (
+                0.5 * (ole + cub)
+                if float(np.linalg.norm(ole)) > 1e-6 and float(np.linalg.norm(cub)) > 1e-6
+                else el
+            )
+            mid_isak = 0.5 * (ac + radiale)
+            axis = el - sh
+            denom = max(float(np.dot(axis, axis)), 1e-9)
+            s_arm = float(np.clip(np.dot(mid_isak - sh, axis) / denom, 0.35, 0.55))
+        else:
+            s_arm = 0.5
+        sec = limb_section(V, F, sh, el, s_arm)
         if sec is not None:
+            ds_arm = 1.0 / max(float(np.linalg.norm(el - sh)), 1e-6)
+            sec_p = limb_section(V, F, sh, el, s_arm + ds_arm)
+            sec_m = limb_section(V, F, sh, el, s_arm - ds_arm)
+            if sec_p is not None and sec_m is not None:
+                sec.axial_grad_cm_per_cm = abs(sec_p.value_cm - sec_m.value_cm) / 2.0
             out[f"arm_relaxed_circ_{s0}"] = sec
         t_used, sec = _search(
             lambda s, a=el, b=wr: limb_section(V, F, a, b, s), 0.10, 0.45, "max", 15
@@ -1079,6 +1112,11 @@ def measure_mesh(
             out[f"wrist_circ_{s0}"] = sec
         sec = limb_section(V, F, hp, kn, 0.5)
         if sec is not None:
+            ds_th = 1.0 / max(float(np.linalg.norm(kn - hp)), 1e-6)
+            sec_p = limb_section(V, F, hp, kn, 0.5 + ds_th)
+            sec_m = limb_section(V, F, hp, kn, 0.5 - ds_th)
+            if sec_p is not None and sec_m is not None:
+                sec.axial_grad_cm_per_cm = abs(sec_p.value_cm - sec_m.value_cm) / 2.0
             out[f"thigh_mid_circ_{s0}"] = sec
         t_used, sec = _search(
             lambda s, a=kn, b=an: limb_section(V, F, a, b, s), 0.15, 0.55, "max", 20
@@ -1128,6 +1166,15 @@ def measure_mesh(
     if is_closed_manifold(F):
         out["body_volume"] = MeshSection(mesh_volume(V, F) / 1000.0)  # cm^3 -> L
     out["body_surface_area"] = MeshSection(mesh_area(V, F) / 1e4)  # cm^2 -> m^2
+    if len(V) >= 8:
+        from scipy.spatial import KDTree
+
+        tree = KDTree(np.asarray(V, dtype=np.float64))
+        for sec in out.values():
+            lp = sec.loop_3d()
+            if lp is not None and len(lp) > 0:
+                _d, idx = tree.query(lp)
+                sec.vertex_ids = np.unique(np.asarray(idx, dtype=np.int64))
     return out, levels
 
 
@@ -1490,6 +1537,7 @@ SERIOUS_FLAGS = frozenset(
         "method_disagreement",
         "silhouette_only_shape_prior",
         "mesh_only_detail",
+        "unverified_by_silhouette",
         "touches_image_border",
     }
 )

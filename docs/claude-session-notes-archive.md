@@ -578,3 +578,39 @@ Detailed per-change session notes moved out of `CLAUDE.md` (2026-08-16) to keep 
   - `getpixelvideo`: `kick_person_hit(ball_uv=..., ball_radius=...)` picks the ball first; `draw_kick_ball` + `kick_ball_caption` (`BALL · ~(x, y) m`, `~` = projected, approximate in flight); `_kick_run_now()` folds edited p0 markers into `ball_uv`/`ball_hand` (cached by the moved markers) and is used by metrics, drawing and export; with the ball as the active actor a video click is a p0 placement.
 - **Gotchas:** the ball row counted as a person broke every test that indexed `panel.people` or collected `person:*` rows; tests that expected NaN gaps in the ball now expect `projected_uv`. A ball in the air is still not on the grass plane (mode `8` is the 3D route).
 
+
+## SAM4Dcap Twin -> OpenSim (2026-12-09)
+
+- **What:** new Markerless 3D button **SAM4Dcap Twin -> OpenSim** (`vaila/sam4dcap_twin.py` + child process `vaila/sam4dcap_opensim_runner.py`). It reads an existing `sam3dinov3.py --save-mesh` run (camera frame) or a `monocular_dlt_align` / `monocular_planar_align` output (lab frame). It writes `.trc`, scaled `LaiUhlrich2022` `.osim`, IK `.mot`, marker errors, a QC plot and `sam4dcap_twin_metadata.json`. No video inference.
+- **Design decisions (user, 2026-12-08):**
+  - Markers are interpolated natively on the MHR mesh with Meta's `mhr2smpl_mapping.npz` (barycentric, numpy). There is no MHRtoSMPL environment, no SMPL model and no `--mhr2smpl-python`.
+  - OpenSim is the official PyPI wheel as the optional extra `opensim` (delta install on CUDA machines through `bin/setup_sam4dcap.sh`).
+  - SAM4Dcap-core has **no licence**: nothing from it is vendored. Its two marker YAMLs are read at run time from the sparse clone in `.local/third_party/`.
+- **Gotchas found on the real runs:**
+  - The OpenSim TRC reader fails ("Unexpected number of columns") on empty fields. Write explicit `NaN`.
+  - A `ScaleTool` loaded from XML sets `pathToSubject` to the setup folder and prepends it even to absolute paths. Call `setPathToSubject("")` (OpenCap does the same).
+  - `model.finalizeConnections()` after removing the patellae **segfaults** (exit -11, found with `python -X faulthandler`). `initSystem()` alone is enough.
+  - The generic model's hands ship with geometry scale 0.85. Scale factors must be taken relative to the generic model, or a perfect scale reads 0.85–1.0.
+  - Missing `.vtp` geometry floods the log. The runner logs at `error` level to `opensim/opensim_log.txt`.
+  - The mmpose marker set of OpenCap gave implausible pelvis/hip angles from MHR70. The OpenPose set (with big toes) is used instead. Pelvis tilt, hip flexion and lumbar extension remain non-identifiable with `mhr70_native` (RHip/LHip/midHip collinear); the log and README say so.
+  - The aligners smooth only the 6-DOF placement, so the Butterworth runs in case A too.
+- **Validation (marcha trial, 644 frames @ 30 fps; mass 70 kg / height 1.75 m placeholders):**
+  - Mapped lateral knee/malleolus markers sit 5.7/3.3 cm (median) from the MHR70 joint centres.
+  - `opencap43` case A: scale factors 0.98–1.21 and IK RMS 1.34 / 2.72 cm (mean / worst frame). Case B: 1.35 / 2.74 cm. A vs B angles differ by ≤ 0.6° (median).
+  - `mhr70_native` case A: 0.82 / 2.13 cm.
+  - `tests/test_sam4dcap_twin.py` has 24 tests, including an OpenSim smoke test (the generic model's own markers give RMS < 1 mm).
+  - Not checked: `setup_sam4dcap.ps1` under pwsh, OpenSim on Windows/macOS, the result in the OpenSim GUI.
+
+## SAM4Dcap Twin 3D scene: Blender + mkvis3d (2026-12-09)
+
+- **What:** `vaila/sam4dcap_scene.py` + a scene step in `sam4dcap_opensim_runner.py` (`export_scene_data`, scene-only mode `--scene-model/--scene-motion/--scene-out`). The twin is shown in the user's own viewers instead of the OpenSim GUI (user decision: "criar um melhor baseado no OpenSim", Blender + mkvis3d).
+  - Blender: `scene/opensim_twin_blender.py` (bones parented to per-segment empties with ARROWS + RGB axis bars = LCS; TRC/model markers with hooked IK-error lines; skeleton lines hooked to the empties + Skin modifier; MHR surface as CONSTANT shape keys with the run's R/t/scale as object matrix).
+  - mkvis3d: `scene/<stem>_twin.c3d` (seg origins, LCS tips, TRC, `mdl_*`) + `_twin_skeleton.json`; canonical templates `opensim_twin_opencap43` (166) / `opensim_twin_mhr70_native` (190) written into `../mkvis3d/skeleton_templates/` with `--write-mkvis3d-templates` (auto-pick needs a unique size; avoid `_p<n>` labels, mkvis3d groups them as persons).
+  - Twin CLI: `--no-scene`, `--no-surface`, `--open blender|mkvis3d`, `--geometry-dir`; GUI row "3D scene" with Open in Blender / Open in mkvis3d (enabled after a run or when the input is a `processed_sam4dcap_*`).
+- **Gotchas:**
+  - `PolygonalMesh.loadVtpFile` raises a SWIG TypeError in the 4.6 wheel; `PolygonalMesh().loadFile(str(path))` works.
+  - Bone vertices in body coordinates: `(v * scale_factors) @ R_off.T + p_off` with `findTransformInBaseFrame()` of the mesh frame.
+  - Blender 5.x: `Material.use_nodes` is deprecated (nodes already exist); keyframes go through `keyframe_insert` once, then `foreach_set("co")` on the layered-action channelbag F-curves.
+  - Body geometry comes from `opensim-org/opensim-models` `/Geometry/` (no licence file → sparse clone at run time, never vendored); used `.vtp` are copied next to the scaled `.osim`.
+- **Validation:** marcha (case A, 644 frames): scene 0.7 s, Blender background render 28 s with the surface. User trial `camera_01_cube_test` (case B, 257 frames, 87 kg / 1.83 m): twin + scene 3.4 s, IK RMS 1.19 / 2.32 cm, scale 0.93–1.26; Blender render 3.9 s; bones inside the MHR surface, markers on the skin. Finding: the camera looks down ~40°, so the case-B twin leans 34–49° (case B assumes a level camera); the network body is 1.53 m for a 1.83 m subject. `tests/test_sam4dcap_scene.py` 13 tests (incl. OpenSim replay of the generic model). mkvis3d `info` reads the C3D; its `tests/test_skeleton_templates.py` passes with the two new templates.
+  - Not checked: Blender on Windows/macOS, the mkvis3d scene in the browser, the `.ps1` under pwsh.

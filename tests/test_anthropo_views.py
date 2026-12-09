@@ -289,3 +289,17 @@ def test_calibrate_depth_model_calls_ultralytics(tmp_path):
     assert info["mode"] == "calib_yaml"
     with pytest.raises(FileNotFoundError):
         av.calibrate_depth_model(model, tmp_path / "nope.yaml")
+
+
+def test_grabcut_preserves_narrow_gap_between_limbs():
+    import cv2
+
+    mask = np.zeros((200, 200), bool)
+    mask[40:160, 60:95] = True  # left limb
+    mask[40:160, 103:138] = True  # right limb separated by an 8 px background gap
+    image = np.full((200, 200, 3), 60, np.uint8)
+    # Slightly darker background inside gap, but still close in intensity to test anti-bridging
+    image[mask] = (80, 90, 100)
+    refined, _change = av.refine_mask_grabcut(image, mask, band_px=10, iterations=2)
+    assert not np.any(refined[60:140, 97:101])
+    assert cv2.connectedComponents(refined.astype(np.uint8))[0] >= 3

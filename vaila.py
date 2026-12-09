@@ -6,7 +6,7 @@ Author: Paulo Roberto Pereira Santiago
 Email: paulosantiago@usp.br
 GitHub: https://github.com/vaila-multimodaltoolbox/vaila
 Creation Date: 07 October 2024
-Update Date: 07 December 2026
+Update Date: 09 December 2026
 Version: 0.4.19
 
 Example of usage:
@@ -358,7 +358,7 @@ if platform.system() == "Darwin":  # macOS
         pass
 
 text = r"""
-    vailá - 07.Dec.2026 v0.4.19 (Python 3.12.16)
+    vailá - 09.Dec.2026 v0.4.19 (Python 3.12.16)
                                              o
                                 _,  o |\  _,/
                           |  |_/ |  | |/ / |
@@ -389,7 +389,7 @@ B1_r1_c3 - Motion Capture Full Body
 B1_r1_c4 - Markerless 2D (joker: MediaPipe (CPU/GPU), Advanced, YOLOv26, Yolo+Markerless_MP,
             YOLOv26 Tracker/Pose/Seg/Train, SAM 3, Sapiens2, SAM3+Sapiens2 [+Visualize ID],
             Markerless Hands, MP Angles, Face Mesh, Crop Face, Markerless Live)
-B1_r1_c5 - Markerless 3D (joker: SAM3+DINOv3 3D [+Visualize ID], YOLO26 Depth 3D)
+B1_r1_c5 - Markerless 3D (joker: SAM3+DINOv3 3D [+Visualize ID], SAM4Dcap Twin -> OpenSim, YOLO26 Depth 3D)
 
 B2_r2_c1 - Vector Coding  B2_r2_c2 - EMG             B2_r2_c3 - Force Plate
 B2_r2_c4 - GNSS/GPS       B2_r2_c5 - MEG/EEG
@@ -478,7 +478,7 @@ class Vaila(tk.Tk):
 
         """
         super().__init__(className="vaila")
-        self.title("vailá - 07.Dec.2026 v0.4.19 (Python 3.12.16)")
+        self.title("vailá - 09.Dec.2026 v0.4.19 (Python 3.12.16)")
         self._main_canvas: tk.Canvas | None = None
         self._scrollable_frame: tk.Frame | None = None
         self._canvas_window_id: int | None = None
@@ -2256,10 +2256,11 @@ class Vaila(tk.Tk):
         """Chooser for 3D markerless pipeline.
 
         Presents the modern 3D-native tools: SAM3+DINOv3 3D and its
-        Visualize ID rerenderer, plus the Sapiens2-guided variant.
+        Visualize ID rerenderer, the Sapiens2-guided variant, the calibrated
+        world-frame aligners and the SAM4Dcap OpenSim twin.
         """
         dialog, place_button, place_section = self._build_grid_chooser_dialog(
-            "Markerless 3D — Select Tool", width=640, height=390
+            "Markerless 3D — Select Tool", width=640, height=560
         )
 
         def use_sam3dinov3():
@@ -2321,6 +2322,16 @@ class Vaila(tk.Tk):
             )
             self.rec3d_mesh_pipeline_video()
 
+        def use_sam4dcap_twin():
+            dialog.destroy()
+            _print_chooser_launch(
+                "Markerless 3D",
+                "SAM4Dcap Twin -> OpenSim",
+                "uv run --no-sync python -u vaila/sam4dcap_twin.py",
+                note="existing SAM3D/mono-DLT run -> OpenSim .trc, scaled .osim, IK .mot",
+            )
+            self.sam4dcap_twin()
+
         def use_yolo_depth3d():
             dialog.destroy()
             _print_chooser_launch(
@@ -2339,6 +2350,8 @@ class Vaila(tk.Tk):
         place_section("Calibrated world frame")
         place_button("Monocular -> DLT world", use_monocular_dlt_align, width=26)
         place_button("Monocular -> Planar world", use_monocular_planar_align, width=26)
+        place_section("Biomechanical twin (OpenSim)")
+        place_button("SAM4Dcap Twin -> OpenSim", use_sam4dcap_twin, width=26)
         place_section("YOLO26 depth (monocular)")
         place_button("YOLO26 Depth 3D", use_yolo_depth3d, width=26)
         place_section("Multi-camera pipeline (repeat on other files)")
@@ -4163,6 +4176,22 @@ class Vaila(tk.Tk):
         run_vaila_module(
             "vaila.monocular_planar_align",
             "vaila/monocular_planar_align.py",
+            extra_py_flags=("-u",),
+        )
+
+    def sam4dcap_twin(self):
+        """OpenSim digital twin (.trc / scaled .osim / IK .mot) from an existing 3D run."""
+        print("\n" + "=" * 60)
+        print("Launching: vaila.sam4dcap_twin")
+        print(">> Equivalent launch CLI: uv run --no-sync python -u vaila/sam4dcap_twin.py")
+        print("Features: reads a sam3dinov3 --save-mesh run or a monocular DLT/planar")
+        print("          alignment; OpenCap 43 / AddBiomechanics 105 / MHR70 markers,")
+        print("          OpenSim Scale + IK with the LaiUhlrich2022 model.")
+        print("Runtime: CPU only, no video inference; setup: bash bin/setup_sam4dcap.sh")
+        print("=" * 60 + "\n")
+        run_vaila_module(
+            "vaila.sam4dcap_twin",
+            "vaila/sam4dcap_twin.py",
             extra_py_flags=("-u",),
         )
 

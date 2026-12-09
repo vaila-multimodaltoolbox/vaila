@@ -12,7 +12,7 @@ Please see AUTHORS for contributors.
 Author: Paulo Santiago
 Version: 0.4.19
 Created: 27 November 2026
-Update Date: 28 November 2026
+Update Date: 09 December 2026
 
 ================================================================================
 Description
@@ -121,16 +121,20 @@ S: dict[str, dict[str, str]] = {
     "sec_measures": {"pt": "4. Medidas", "en": "4. Measurements"},
     "sec_comp": {"pt": "5. Composição corporal", "en": "5. Body composition"},
     "sec_indices": {"pt": "7. Índices", "en": "7. Indices"},
-    "sec_quality": {"pt": "8. Qualidade das fotos", "en": "8. Photo quality"},
-    "sec_scale": {
-        "pt": "9. A régua: conferindo a escala",
-        "en": "9. The ruler: checking the scale",
+    "sec_posture": {
+        "pt": "8. Alinhamento Postural (Triagem Fotogramétrica)",
+        "en": "8. Postural Alignment (Photogrammetric Screening)",
     },
-    "sec_method": {"pt": "10. Como o cálculo funciona", "en": "10. How the calculation works"},
-    "sec_limits": {"pt": "11. Limitações", "en": "11. Limitations"},
-    "sec_glossary": {"pt": "12. Glossário", "en": "12. Glossary"},
-    "sec_refs": {"pt": "13. Referências", "en": "13. References"},
-    "sec_files": {"pt": "14. Arquivos e reprodução", "en": "14. Files and reproduction"},
+    "sec_quality": {"pt": "9. Qualidade das fotos", "en": "9. Photo quality"},
+    "sec_scale": {
+        "pt": "10. A régua: conferindo a escala",
+        "en": "10. The ruler: checking the scale",
+    },
+    "sec_method": {"pt": "11. Como o cálculo funciona", "en": "11. How the calculation works"},
+    "sec_limits": {"pt": "12. Limitações", "en": "12. Limitations"},
+    "sec_glossary": {"pt": "13. Glossário", "en": "13. Glossary"},
+    "sec_refs": {"pt": "14. Referências", "en": "14. References"},
+    "sec_files": {"pt": "15. Arquivos e reprodução", "en": "15. Files and reproduction"},
     # summary tiles
     "sec_regions": {
         "pt": "6. Composição por região (estilo DEXA)",
@@ -703,6 +707,47 @@ S: dict[str, dict[str, str]] = {
     },
     "and": {"pt": "e", "en": "and"},
     "none_value": {"pt": "não calculado", "en": "not computed"},
+    # posture screening
+    "posture_intro": {
+        "pt": "Triagem fotogramétrica do alinhamento estático usando exclusivamente os pontos "
+        "anatômicos 2D (COCO-17), as silhuetas e, quando disponível, a projeção estática do "
+        "centro de massa (CoM) da malha 3D em pé sobre o polígono da base de suporte dos pés (BoS).",
+        "en": "Photogrammetric screening of static alignment reusing exclusively the 2D keypoints "
+        "(COCO-17), silhouettes and, when available, the Static 3D CoM-to-BoS Projection (static "
+        "balance proxy) from the standing 3D mesh.",
+    },
+    "posture_none": {
+        "pt": "Esta execução não possui bloco de triagem postural.",
+        "en": "This run does not include a postural screening block.",
+    },
+    "posture_plane_frontal": {
+        "pt": "Plano Frontal / Posterior",
+        "en": "Frontal / Posterior Plane",
+    },
+    "posture_plane_sagittal": {
+        "pt": "Plano Sagital",
+        "en": "Sagittal Plane",
+    },
+    "posture_plane_3d": {
+        "pt": "Projeção Estática 3D CoM-BoS (proxy estático de equilíbrio)",
+        "en": "Static 3D CoM-to-BoS Projection (static balance proxy)",
+    },
+    "posture_overlay_frontal": {
+        "pt": "Alinhamento postural — vista frontal",
+        "en": "Postural alignment — frontal view",
+    },
+    "posture_overlay_lateral": {
+        "pt": "Alinhamento postural — vista(s) lateral(is)",
+        "en": "Postural alignment — lateral view(s)",
+    },
+    "posture_com_note": {
+        "pt": "Diagrama superior dos pés no chão: o contorno sombreado é a Base de Suporte (BoS) "
+        "e o ponto vermelho é a projeção vertical do CoM volumétrico 3D.",
+        "en": "Top-down plantar diagram: the shaded polygon is the Base of Support (BoS) and the "
+        "red dot is the vertical projection of the 3D volumetric CoM.",
+    },
+    "col_posture_metric": {"pt": "Métrica postural", "en": "Postural metric"},
+    "col_posture_notes": {"pt": "Método e alertas", "en": "Method & flags"},
 }
 
 
@@ -939,6 +984,34 @@ FLAG_TEXT: dict[str, dict[str, str]] = {
         "pt": "membro não encontrado na linha da foto",
         "en": "limb not found on the photo row",
     },
+    "vertical_uncalibrated": {
+        "pt": "vertical da câmera não calibrada (use ângulos relativos como ombros vs pelve)",
+        "en": "camera vertical not calibrated (prefer relative angles such as shoulder vs pelvis)",
+    },
+    "a_pose_abduction": {
+        "pt": "braços abduzidos (pose A ≥ 20° eleva os ombros; use --frontal-relaxed se desejar)",
+        "en": "arms abducted (A-pose ≥ 20° elevates shoulders; pass --frontal-relaxed if available)",
+    },
+    "eyes_fallback": {
+        "pt": "usando olhos como fallback (orelhas ocultas)",
+        "en": "using eyes fallback (ears occluded)",
+    },
+    "contralateral_kp_fallback": {
+        "pt": "ponto contralateral usado como fallback lateral",
+        "en": "contralateral keypoint used as lateral fallback",
+    },
+    "loose_clothing_or_hair_dorsum": {
+        "pt": "roupa larga ou cabelo solto no dorso (confiança reduzida)",
+        "en": "loose clothing or hair over the dorsum (reduced confidence)",
+    },
+    "arm_occludes_dorsum": {
+        "pt": "braço/cotovelo próximo à borda dorsal",
+        "en": "arm/elbow overlaps posterior dorsal contour",
+    },
+    "near_bos_boundary": {
+        "pt": "projeção do CoM próxima da borda da base de suporte (< 1,5 cm)",
+        "en": "CoM projection close to the BoS boundary (< 1.5 cm)",
+    },
 }
 
 METHOD_TEXT: dict[str, dict[str, str]] = {
@@ -950,6 +1023,27 @@ METHOD_TEXT: dict[str, dict[str, str]] = {
     "silhouette": {"pt": "silhueta", "en": "silhouette"},
     "silhouette_superellipse": {"pt": "silhueta (superelipse)", "en": "silhouette (superellipse)"},
     "2d_keypoints": {"pt": "pontos 2D", "en": "2D points"},
+    "2d_keypoints_vertical_cal": {
+        "pt": "pontos 2D (vertical calibrada)",
+        "en": "2D points (vertical calibrated)",
+    },
+    "2d_keypoints_roll_invariant": {
+        "pt": "pontos 2D (invariante ao roll)",
+        "en": "2D points (roll-invariant)",
+    },
+    "silhouette+mesh_3d_midline": {
+        "pt": "silhueta + linha espinhal 3D",
+        "en": "silhouette + 3D spinal midline",
+    },
+    "silhouette_dorsal_contour": {
+        "pt": "contorno dorsal da silhueta",
+        "en": "dorsal silhouette contour",
+    },
+    "mesh_3d_midline": {"pt": "linha espinhal 3D", "en": "3D spinal midline"},
+    "mesh_3d_volumetric_com": {
+        "pt": "CoM volumétrico 3D sobre BoS plantar",
+        "en": "3D volumetric CoM on plantar BoS",
+    },
 }
 
 CHECK_TEXT: dict[str, dict[str, dict[str, str]]] = {
@@ -1234,6 +1328,19 @@ GLOSSARY: list[dict[str, str]] = [
         "en": "<b>ISAK</b>: International Society for the Advancement of Kinanthropometry, which "
         "standardises measurement sites.",
     },
+    {
+        "pt": "<b>FPPA (joelho frontal)</b>: ângulo de projeção no plano frontal (quadril–joelho–"
+        "tornozelo); valores positivos indicam deslocamento medial (tendência em valgo).",
+        "en": "<b>FPPA (frontal knee)</b>: Frontal Plane Projection Angle (hip–knee–ankle); "
+        "positive values denote medial knee displacement (valgus tendency).",
+    },
+    {
+        "pt": "<b>Proxy estático CoM–BoS</b>: projeção vertical do centro de massa volumétrico da "
+        "malha 3D em pé sobre o polígono de contato dos pés (BoS); não substitui estabilometria em plataforma de força.",
+        "en": "<b>Static 3D CoM-to-BoS Projection (static balance proxy)</b>: vertical projection of "
+        "the standing mesh volumetric centre of mass onto the plantar base-of-support convex hull; "
+        "not force-plate stabilometry.",
+    },
 ]
 
 REFERENCES: list[tuple[str, str | None]] = [
@@ -1318,6 +1425,16 @@ REFERENCES: list[tuple[str, str | None]] = [
     (
         "Ultralytics (2026). YOLO26: segmentation, pose and depth models.",
         "https://docs.ultralytics.com",
+    ),
+    (
+        "Kendall FP, McCreary EK, Provance PG, Rodgers MM, Romani WA (2005). Muscles: Testing "
+        "and Function, with Posture and Pain (5th ed.). Lippincott Williams & Wilkins.",
+        None,
+    ),
+    (
+        "Fortin C, Ehrmann Feldman D, Cheriet F, Labelle H (2011). Clinical methods for "
+        "quantifying body segment posture: a literature review. Disabil Rehabil 33(5):367-383.",
+        "https://doi.org/10.3109/09638288.2010.492066",
     ),
 ]
 
@@ -3211,6 +3328,152 @@ DEXA_INDEX_TEXT: dict[str, dict[str, str]] = {
 }
 
 
+def _com_bos_svg(com_bos: dict[str, Any], lang: str) -> str:
+    """Top-down SVG diagram of the plantar Base of Support convex hull & 3D CoM projection."""
+    hull_ml = list(com_bos.get("hull_ml_cm") or [])
+    hull_ap = list(com_bos.get("hull_ap_cm") or [])
+    if len(hull_ml) < 3 or len(hull_ml) != len(hull_ap):
+        return ""
+    com_ml = float(com_bos.get("com_ml_cm") or 0.0)
+    com_ap = float(com_bos.get("com_ap_cm") or 0.0)
+    bos_ml = float(com_bos.get("bos_centroid_ml_cm") or 0.0)
+    bos_ap = float(com_bos.get("bos_centroid_ap_cm") or 0.0)
+
+    all_ml = hull_ml + [com_ml, bos_ml]
+    all_ap = hull_ap + [com_ap, bos_ap]
+    min_ml, max_ml = min(all_ml) - 4.0, max(all_ml) + 4.0
+    min_ap, max_ap = min(all_ap) - 4.0, max(all_ap) + 4.0
+    span = max(max_ml - min_ml, max_ap - min_ap, 10.0)
+    mid_ml = 0.5 * (min_ml + max_ml)
+    mid_ap = 0.5 * (min_ap + max_ap)
+
+    W, H, pad = 280.0, 260.0, 34.0
+    usable = min(W, H) - 2.0 * pad
+
+    def sx(ml: float) -> float:
+        return W / 2.0 + ((ml - mid_ml) / span) * usable
+
+    def sy(ap: float) -> float:
+        return H / 2.0 - ((ap - mid_ap) / span) * usable
+
+    pts_attr = " ".join(f"{sx(x):.1f},{sy(y):.1f}" for x, y in zip(hull_ml, hull_ap, strict=True))
+    cx_bos, cy_bos = sx(bos_ml), sy(bos_ap)
+    cx_com, cy_com = sx(com_ml), sy(com_ap)
+    inside = bool(com_bos.get("within_bos", True))
+    dot_col = "#16a34a" if inside else "#dc2626"
+    lbl_ant = "Anterior"
+    lbl_post = "Posterior"
+    lbl_l = "Left" if lang == "en" else "Esq."
+    lbl_r = "Right" if lang == "en" else "Dir."
+    return (
+        f'<figure style="max-width:300px"><svg viewBox="0 0 {W:.0f} {H:.0f}" '
+        f'style="background:#fafafa;border:1px solid #ddd;border-radius:6px;width:100%">'
+        f'<polygon points="{pts_attr}" fill="#dbeafe" stroke="#2563eb" stroke-width="2"/>'
+        f'<line x1="{cx_bos:.1f}" y1="{cy_bos:.1f}" x2="{cx_com:.1f}" y2="{cy_com:.1f}" '
+        f'stroke="#64748b" stroke-width="1.5" stroke-dasharray="3,2"/>'
+        f'<circle cx="{cx_bos:.1f}" cy="{cy_bos:.1f}" r="4" fill="#2563eb"/>'
+        f'<circle cx="{cx_com:.1f}" cy="{cy_com:.1f}" r="5.5" fill="{dot_col}" stroke="#fff" stroke-width="1.5"/>'
+        f'<text x="{W / 2:.0f}" y="15" text-anchor="middle" font-size="11" fill="#475569">{lbl_ant} (+AP)</text>'
+        f'<text x="{W / 2:.0f}" y="{H - 8:.0f}" text-anchor="middle" font-size="11" fill="#475569">{lbl_post} (-AP)</text>'
+        f'<text x="8" y="{H / 2:.0f}" text-anchor="start" font-size="10" fill="#475569">{lbl_r}</text>'
+        f'<text x="{W - 8:.0f}" y="{H / 2:.0f}" text-anchor="end" font-size="10" fill="#475569">{lbl_l}</text>'
+        f"</svg><figcaption>{e(t('posture_com_note', lang))}</figcaption></figure>"
+    )
+
+
+def posture_section(run: RunData, lang: str) -> str:
+    """Render the Photogrammetric Postural Alignment Screening & Static 3D CoM-to-BoS section."""
+    post = run.result.get("posture")
+    if not post or not post.get("metrics"):
+        return f"<p>{t('posture_none', lang)}</p>"
+
+    disc = post.get("disclaimer_pt" if lang == "pt" else "disclaimer_en") or ""
+    html_ = f"<p>{t('posture_intro', lang)}</p>"
+    if disc:
+        html_ += f'<div class="disclaimer">{e(disc)}</div>'
+
+    prot_bits = []
+    if post.get("frontal_source"):
+        prot_bits.append(
+            f"{'Fonte frontal' if lang == 'pt' else 'Frontal source'}: <code>{e(post['frontal_source'])}</code>"
+        )
+    if post.get("a_pose_detected"):
+        prot_bits.append(e(flag_text("a_pose_abduction", lang)))
+    if not post.get("vertical_calibrated"):
+        prot_bits.append(e(flag_text("vertical_uncalibrated", lang)))
+    if prot_bits:
+        html_ += f'<p class="muted">{" · ".join(prot_bits)}</p>'
+
+    imgs = ""
+    for fname, cap_key in (
+        ("overlay_posture_frontal.png", "posture_overlay_frontal"),
+        ("overlay_posture_lateral.png", "posture_overlay_lateral"),
+    ):
+        cand = run.out_dir / fname
+        if not cand.is_file():
+            cand = run.out_dir / "views" / fname
+        b64 = _img_b64(cand)
+        if b64:
+            imgs += f'<figure><img alt="{e(t(cap_key, lang))}" src="{b64}"><figcaption>{e(t(cap_key, lang))}</figcaption></figure>'
+    com_bos = post.get("com_bos")
+    svg_bos = _com_bos_svg(com_bos, lang) if isinstance(com_bos, dict) else ""
+    if imgs or svg_bos:
+        html_ += f'<div class="photos">{imgs}{svg_bos}</div>'
+
+    by_plane = post.get("by_plane") or {}
+    plane_titles = (
+        ("frontal", "posture_plane_frontal"),
+        ("sagittal", "posture_plane_sagittal"),
+        ("3d_static", "posture_plane_3d"),
+    )
+    for pkey, title_key in plane_titles:
+        rows = by_plane.get(pkey) or []
+        if not rows:
+            continue
+        trs = []
+        for m in rows:
+            label = m.get("label_pt" if lang == "pt" else "label_en", m["id"])
+            if m.get("unit") == "bool":
+                val_str = (
+                    ("Sim" if m.get("value") else "Não")
+                    if lang == "pt"
+                    else ("Yes" if m.get("value") else "No")
+                )
+            else:
+                v_s = num(m.get("value"), 1, lang)
+                if (
+                    isinstance(m.get("value"), int | float)
+                    and float(m["value"]) > 0
+                    and not str(v_s).startswith("+")
+                ):
+                    v_s = "+" + v_s
+                sd_s = num(m.get("sd"), 1, lang)
+                val_str = f"{v_s} ± {sd_s} {e(m.get('unit', ''))}"
+            note_parts = [flag_text(fl, lang) for fl in (m.get("flags") or [])]
+            if (m.get("sources") or {}).get("cva_disclaimer") and pkey == "sagittal":
+                note_parts.append(
+                    "proxy orelha-ombro (não substitui CVA palpado em C7)"
+                    if lang == "pt"
+                    else "ear-shoulder proxy (does not replace palpated C7 CVA)"
+                )
+            notes = "; ".join(note_parts)
+            trs.append(
+                f"<tr><td><b>{e(label)}</b>"
+                + (f'<div class="flags">{e(notes)}</div>' if notes else "")
+                + f'</td><td class="num">{val_str}</td>'
+                + f"<td>{conf_badge(m.get('confidence', ''), lang)}</td>"
+                + f'<td class="muted">{e(method_text(m.get("method", ""), lang))}</td></tr>'
+            )
+        html_ += (
+            f"<h3>{t(title_key, lang)}</h3>"
+            f"<table><thead><tr><th>{t('col_posture_metric', lang)}</th>"
+            f'<th class="num">{t("col_value", lang)}</th><th>{t("col_conf", lang)}</th>'
+            f"<th>{t('col_posture_notes', lang)}</th></tr></thead>"
+            f"<tbody>{''.join(trs)}</tbody></table>"
+        )
+    return html_
+
+
 def refine_reason(ref: dict[str, Any], lang: str) -> str:
     """Why the silhouette fit was not used, in the report language."""
     parts = []
@@ -3616,6 +3879,7 @@ def report_html(run: RunData, lang: str, renders: dict[str, np.ndarray] | None =
         ("composition", "sec_comp"),
         ("regions", "sec_regions"),
         ("indices", "sec_indices"),
+        ("posture", "sec_posture"),
         ("quality", "sec_quality"),
         ("scale", "sec_scale"),
         ("method", "sec_method"),
@@ -4013,10 +4277,13 @@ def report_html(run: RunData, lang: str, renders: dict[str, np.ndarray] | None =
     files = (
         f"<p>{t('files_intro', lang)}</p><pre>{e(cmd)}</pre><p>{t('rebuild', lang)}</p><pre>{e(cmd2)}</pre>"
         "<ul><li><code>anthropometry_result.json</code>, <code>measurements.csv</code>, "
-        "<code>body_composition.csv</code>, <code>quality_report.csv</code></li>"
+        "<code>body_composition.csv</code>, <code>posture.csv</code>, "
+        "<code>quality_report.csv</code></li>"
         "<li><code>mesh/fused_neutral.obj</code>, <code>mesh/fused_standing.obj</code>, "
         "<code>mesh/measurement_loops.obj</code>, <code>mesh/measurement_geometry.json</code></li>"
-        f"<li><code>{VIEWER_NAME}</code>, <code>{VIEWS_PNG_NAME}</code>, <code>summary.png</code></li>"
+        f"<li><code>{VIEWER_NAME}</code>, <code>{VIEWS_PNG_NAME}</code>, "
+        "<code>overlay_posture_frontal.png</code>, <code>overlay_posture_lateral.png</code>, "
+        "<code>summary.png</code></li>"
         + (
             "<li><code>reference_comparison.csv</code></li>"
             if (r.get("validation") or {}).get("reference_composition")
@@ -4033,6 +4300,7 @@ def report_html(run: RunData, lang: str, renders: dict[str, np.ndarray] | None =
         _section("composition", t("sec_comp", lang), comp_html),
         _section("regions", t("sec_regions", lang), regions_section(run, lang)),
         _section("indices", t("sec_indices", lang), indices),
+        _section("posture", t("sec_posture", lang), posture_section(run, lang)),
         _section("quality", t("sec_quality", lang), quality),
         _section("scale", t("sec_scale", lang), scale_html),
         _section("method", t("sec_method", lang), method),

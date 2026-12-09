@@ -295,3 +295,7 @@ graphify-out/
 # ai-memory / graphify install backups
 CLAUDE.md.bak-*
 AGENTS.md.bak-*
+
+# Local anthropometry volunteer benchmarks and cohort CSVs (private data)
+local_benchmarks/
+

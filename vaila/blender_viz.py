@@ -9,14 +9,16 @@ https://github.com/vaila-multimodaltoolbox/vaila
 Please see AUTHORS for contributors.
 
 Author: Paulo Santiago
-Version: 0.3.113
+Version: 0.4.19
 Created: 05 August 2026
-Last Updated: 24 August 2026
+Last Updated: 09 December 2026
 
 Description:
-    Launches Blender directly from vailá with a rec3d reconstruction already
-    imported and the scene correctly configured — the "Animation Blender"
-    button in Frame C-C (Visualization).
+    Launches Blender directly from vailá with a rec3d reconstruction or a
+    SAM3+DINOv3 Visualize ID folder already imported and the scene correctly
+    configured — the "Animation Blender" button in Frame C-C (Visualization).
+    A camera-frame mesh (+Y down) is regenerated upright on Blender Z before
+    launch; a lab DLT run that is already Z-up is left as written.
 
     Every rec3d run (rec3d.py and rec3d_one_dlt3d.py alike) writes a
     ``<base>_blender_skeleton_viz.py`` companion script next to its outputs.
@@ -66,17 +68,26 @@ from pathlib import Path
 try:
     from .cli_highlight import print_gui_cli_mirror
     from .rec3d import (
+        AXIS_CORRECTION_MONOCULAR,
         find_unreconstructed_markers,
         generate_blender_companion_script,
     )
 except ImportError:  # standalone execution
     from cli_highlight import print_gui_cli_mirror  # ty: ignore[unresolved-import]
     from rec3d import (  # ty: ignore[unresolved-import]
+        AXIS_CORRECTION_MONOCULAR,
         find_unreconstructed_markers,
         generate_blender_companion_script,
     )
 
 COMPANION_SUFFIX = "_blender_skeleton_viz.py"
+# Token the monocular companion writes. A stale script without it is rebuilt.
+MONOCULAR_AXIS_MARKER = "AXIS_CORRECTION = 'monocular_y_down'"
+CAMERA_FRAME_README_MARK = "Camera-frame mono (+Y down)"
+# Metres. Ankles sit in +Y relative to the nose, and the head is not above
+# the feet on Z — the camera frame, where +Y is down and Z is depth.
+_CAMERA_ANKLE_NOSE_Y_MIN = 0.25
+_CAMERA_NOSE_ANKLE_Z_MAX = 0.25
 
 # Marker count -> preset in vaila/skeletons/. The count is the only reliable
 # discriminator: the MAX marker index does not work, because
@@ -337,6 +348,90 @@ def find_run_file_base(run_dir) -> str | None:
     return csvs[0].stem if csvs else None
 
 
+def _read_text_head(path: Path, limit: int | None = 65536) -> str:
+    try:
+        with path.open(encoding="utf-8", errors="replace") as fh:
+            return fh.read(limit)
+    except OSError:
+        return ""
+
+
+def run_is_lab_align(run_dir) -> bool:
+    """True when the folder is a lab align that is already Z-up.
+
+    ``monocular_dlt_align`` and ``monocular_planar_align`` write their own
+    README and a BVH that Blender's importer already stands up. Those runs
+    must not get the camera-frame rotation.
+    """
+    run_dir = Path(run_dir)
+    for pattern in ("README_monocular_dlt*", "README_monocular_planar*"):
+        if any(path.is_file() for path in run_dir.glob(pattern)):
+            return True
+    return False
+
+
+def _readme_says_camera_y_down(run_dir: Path) -> bool:
+    for readme in run_dir.glob("README*"):
+        if readme.is_file() and CAMERA_FRAME_README_MARK in _read_text_head(readme):
+            return True
+    return False
+
+
+def _mhr70_csv_is_camera_y_down(path: Path) -> bool:
+    """Ankles in +Y vs the nose, and the head not above the feet on Z."""
+    try:
+        import pandas as pd
+
+        frame = pd.read_csv(path)
+        needed = ["p0_y", "p0_z", "p13_y", "p13_z", "p14_y", "p14_z"]
+        if any(column not in frame.columns for column in needed):
+            return False
+        nose_y = pd.to_numeric(frame["p0_y"], errors="coerce")
+        nose_z = pd.to_numeric(frame["p0_z"], errors="coerce")
+        ankle_y = pd.concat(
+            [
+                pd.to_numeric(frame["p13_y"], errors="coerce"),
+                pd.to_numeric(frame["p14_y"], errors="coerce"),
+            ],
+            axis=1,
+        ).mean(axis=1)
+        ankle_z = pd.concat(
+            [
+                pd.to_numeric(frame["p13_z"], errors="coerce"),
+                pd.to_numeric(frame["p14_z"], errors="coerce"),
+            ],
+            axis=1,
+        ).mean(axis=1)
+        dy = (ankle_y - nose_y).median()
+        dz = (nose_z - ankle_z).median()
+        if pd.isna(dy) or pd.isna(dz):
+            return False
+        return float(dy) > _CAMERA_ANKLE_NOSE_Y_MIN and float(dz) < _CAMERA_NOSE_ANKLE_Z_MAX
+    except (OSError, ValueError, ImportError):
+        return False
+
+
+def camera_frame_needs_monocular_correction(run_dir) -> bool:
+    """True when this folder's 3D is camera-frame (+Y down), not lab Z-up.
+
+    A lab-align README wins outright. Otherwise the Visualize ID README
+    phrase is enough, and so is an MHR70 CSV whose ankles sit in +Y
+    relative to the nose while the head is not above the feet on Z.
+    """
+    run_dir = Path(run_dir)
+    if not run_dir.is_dir() or run_is_lab_align(run_dir):
+        return False
+    if _readme_says_camera_y_down(run_dir):
+        return True
+    csvs = list(run_dir.glob("*_mhr70_rec3d.csv")) + list(run_dir.glob("*_mhr70_3d.csv"))
+    return any(_mhr70_csv_is_camera_y_down(path) for path in csvs)
+
+
+def companion_has_monocular_correction(script_path) -> bool:
+    """True when the companion already applies the camera-frame rotation."""
+    return MONOCULAR_AXIS_MARKER in _read_text_head(Path(script_path), limit=None)
+
+
 def regenerate_companion_script(run_dir) -> str | None:
     """Rebuild the Blender companion script from a run's own output files.
 
@@ -390,6 +485,11 @@ def regenerate_companion_script(run_dir) -> str | None:
         f"skeleton={os.path.basename(skeleton) if skeleton else 'default'}, "
         f"mesh={mesh_dir or 'none'})"
     )
+    axis_correction = (
+        AXIS_CORRECTION_MONOCULAR if camera_frame_needs_monocular_correction(run_dir) else None
+    )
+    if axis_correction:
+        print(f">> vaila/blender_viz: camera-frame (+Y down) -> Blender Z-up ({axis_correction})")
     return generate_blender_companion_script(
         str(run_dir),
         file_base,
@@ -398,6 +498,7 @@ def regenerate_companion_script(run_dir) -> str | None:
         n_frames=n_frames,
         mesh_dir=mesh_dir,
         unreconstructed_markers=find_unreconstructed_markers(df),
+        axis_correction=axis_correction,
     )
 
 
@@ -414,6 +515,9 @@ def resolve_companion_script(target, regenerate: bool = False) -> str | None:
         if path.suffix != ".py":
             print(f">> vaila/blender_viz: {path} is not a Python script")
             return None
+        if path.name.endswith(COMPANION_SUFFIX) and _stale_camera_companion(path.parent, path):
+            rebuilt = regenerate_companion_script(path.parent)
+            return rebuilt or str(path)
         return str(path)
     if not path.is_dir():
         print(f">> vaila/blender_viz: no such file or directory: {path}")
@@ -422,9 +526,25 @@ def resolve_companion_script(target, regenerate: bool = False) -> str | None:
     if regenerate:
         return regenerate_companion_script(path)
     scripts = sorted(path.glob(f"*{COMPANION_SUFFIX}"), key=lambda p: p.stat().st_mtime)
+    if scripts and _stale_camera_companion(path, scripts[-1]):
+        rebuilt = regenerate_companion_script(path)
+        return rebuilt or str(scripts[-1])
     if scripts:
         return str(scripts[-1])
     return regenerate_companion_script(path)
+
+
+def _stale_camera_companion(run_dir, script_path) -> bool:
+    """A camera-frame folder whose companion still loads the mesh lying down."""
+    if not camera_frame_needs_monocular_correction(run_dir):
+        return False
+    if companion_has_monocular_correction(script_path):
+        return False
+    print(
+        ">> vaila/blender_viz: camera-frame companion is +Y down; "
+        "regenerating it upright before Blender opens"
+    )
+    return True
 
 
 # ---------------------------------------------------------------------------
@@ -486,7 +606,7 @@ def run_blender_viz() -> None:
     print("=" * 80)
 
     target = filedialog.askdirectory(
-        title="Select a rec3d run directory (vaila_rec3d_YYYYMMDD_HHMMSS)"
+        title="Select a rec3d or Visualize ID directory (vaila_rec3d_* or *_visualized_id_*)"
     )
     if not target:
         # Second chance for users who would rather point at the script itself.
@@ -503,8 +623,8 @@ def run_blender_viz() -> None:
         messagebox.showerror(
             "No visualization script",
             f"Could not find or build a Blender companion script for:\n{target}\n\n"
-            "Select a rec3d output directory (the one holding the .bvh and .csv) "
-            "or the *_blender_skeleton_viz.py script itself.",
+            "Select a rec3d or Visualize ID directory (the one holding the .bvh, "
+            "the .csv, or meshes_obj/) or the *_blender_skeleton_viz.py script itself.",
         )
         return
 
@@ -539,13 +659,16 @@ def main(argv=None) -> int:
     import argparse
 
     parser = argparse.ArgumentParser(
-        description="Open a vailá rec3d reconstruction in Blender, fully set up.",
+        description=(
+            "Open a vailá rec3d reconstruction or a SAM3+DINOv3 Visualize ID "
+            "folder in Blender, fully set up."
+        ),
     )
     parser.add_argument(
         "-i",
         "--input",
         dest="target",
-        help="rec3d run directory, or a *_blender_skeleton_viz.py script",
+        help=("rec3d run directory, a Visualize ID folder, or a *_blender_skeleton_viz.py script"),
     )
     parser.add_argument(
         "--blender",

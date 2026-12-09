@@ -87,6 +87,7 @@ def test_markerless_3d_hint_lists_sam3dinov3_launchers() -> None:
     assert not hint.invoke_handler
     assert any("sam3dinov3.py" in cmd for cmd in hint.commands)
     assert any("sam3dinov3_visualize.py" in cmd for cmd in hint.commands)
+    assert any("sam4dcap_twin.py" in cmd for cmd in hint.commands)
 
 
 def test_dlt_rec_toolkit_hint_lists_all_six_scripts() -> None:

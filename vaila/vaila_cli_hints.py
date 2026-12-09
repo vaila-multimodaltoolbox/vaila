@@ -1,7 +1,7 @@
 """CLI run hints for vailá menu entries (headless ``--cli`` mode).
 
-Version: 0.4.17
-Update Date: 12 November 2026
+Version: 0.4.19
+Update Date: 09 December 2026
 """
 
 from __future__ import annotations
@@ -72,12 +72,17 @@ CLI_HINTS_BY_HANDLER: dict[str, CliRunHint] = {
             "uv run python -u vaila/sam3dinov3_visualize.py",
             "uv run python -u vaila/sapiens2_3d.py",
             "uv run python -m vaila.monocular_dlt_align",
+            "uv run --no-sync python -u vaila/sam4dcap_twin.py -i run_dir --marker-set opencap43 --mass-kg 70",
+            "uv run --no-sync python -u vaila/sam4dcap_scene.py -i processed_sam4dcap_dir --open blender",
             "uv run --no-sync python -m vaila.yolo_depth3d -i video.mp4 --pixels video_pixel_vaila.csv --dlt3d cam.dlt3d",
         ),
-        "Markerless 3D chooser (coringa) — Standard/Advanced MediaPipe+YOLO lift, "
+        "Markerless 3D chooser (coringa) — "
         "SAM3+DINOv3 3D and its Visualize ID, Sapiens2 3D Pose (Sapiens2-keypoint-guided "
         "bbox tightening feeding the same SAM 3D Body mesh), plus Monocular -> DLT world "
-        "(places a 1-camera reconstruction in the calibrated lab frame) and YOLO26 Depth 3D "
+        "(places a 1-camera reconstruction in the calibrated lab frame), SAM4Dcap Twin -> "
+        "OpenSim (existing mesh/aligned run -> .trc, scaled .osim, IK .mot, plus a Blender / "
+        "mkvis3d scene of bones, segment axes and body surface; setup: "
+        "bash bin/setup_sam4dcap.sh) and YOLO26 Depth 3D "
         "(2D keypoints + the YOLO26 metric depth map; with a .dlt3d, lab frame and a whole-trial fit "
         "of the depths with constant segment lengths). Each tool prints "
         "its own Run CLI after dialogs.",
