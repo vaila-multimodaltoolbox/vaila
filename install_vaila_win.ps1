@@ -29,7 +29,7 @@
         - Can run without administrator privileges (some features may be skipped).
     Author: Prof. Dr. Paulo R. P. Santiago
     Creation: 17 December 2024
-    Updated: 16 November 2026
+    Updated: 10 December 2026
     Version: 0.4.19
     OS: Windows 11
     Reference: https://docs.astral.sh/uv/
@@ -1483,6 +1483,13 @@ If ($isGitTree) {
     Write-Host "  uv sync --upgrade                (opt-in: also bumps deps beyond uv.lock)" -ForegroundColor Yellow
     Write-Host "  (there is no 'uv run sync' — 'sync' and 'self update' are uv subcommands, not scripts to run)" -ForegroundColor DarkYellow
     Write-Host ""
+}
+# Environment report: what works (CUDA / CPU, FFmpeg encoders, imports), what is
+# missing and the command to fix it. Never fails the install.
+$reportPython = Join-Path $vailaProgramPath ".venv\Scripts\python.exe"
+$reportScript = Join-Path $vailaProgramPath "bin\install_report.py"
+If ((Test-Path $reportPython) -and (Test-Path $reportScript)) {
+    Try { & $reportPython $reportScript } Catch { Write-Warning "Environment report failed: $_" }
 }
 Write-Host "Restart your computer to ensure all changes take effect." -ForegroundColor Yellow
 Write-Host ""

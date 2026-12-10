@@ -22,7 +22,7 @@
 #                                                                                       #
 # Author: Prof. Dr. Paulo R. P. Santiago                                                #
 # Creation: September 17, 2024                                                          #
-# Updated: 16 November 2026
+# Updated: 10 December 2026
 # Version: 0.4.19
 # OS: Ubuntu, Kubuntu, Linux Mint, Pop_OS!, Zorin OS, etc. (Debian-based)               #
 #########################################################################################
@@ -1048,3 +1048,11 @@ echo "   2. Reiniciar seu ambiente de desktop"
 echo "3. Run the installation script again"
 echo "   3. Executar o script de instalação novamente"
 echo ""
+
+# ----------------------------------------------------------------------------
+# Environment report: what works (CUDA / Metal / CPU, FFmpeg encoders, imports),
+# what is missing and the command to fix it. Never fails the install.
+# ----------------------------------------------------------------------------
+if [[ -x "$VAILA_HOME/.venv/bin/python" && -f "$VAILA_HOME/bin/install_report.py" ]]; then
+    "$VAILA_HOME/.venv/bin/python" "$VAILA_HOME/bin/install_report.py" || true
+fi
