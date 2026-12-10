@@ -23,7 +23,7 @@
 #                                                                                       #
 # Author: Prof. Dr. Paulo R. P. Santiago                                                #
 # Creation: 20 November 2025                                                            #
-# Update: 16 November 2026
+# Update: 10 December 2026
 # Version: 0.4.19
 # OS: macOS (Apple Silicon or Intel)                                                    #
 #########################################################################################
@@ -961,3 +961,11 @@ else
     echo "   option [2] at the App Shortcut Location prompt to also add /Applications/vaila.app)"
 fi
 echo ""
+
+# ----------------------------------------------------------------------------
+# Environment report: what works (CUDA / Metal / CPU, FFmpeg encoders, imports),
+# what is missing and the command to fix it. Never fails the install.
+# ----------------------------------------------------------------------------
+if [[ -x "$VAILA_HOME/.venv/bin/python" && -f "$VAILA_HOME/bin/install_report.py" ]]; then
+    "$VAILA_HOME/.venv/bin/python" "$VAILA_HOME/bin/install_report.py" || true
+fi
