@@ -6,8 +6,8 @@ Email: paulosantiago@usp.br
 GitHub: https://github.com/vaila-multimodaltoolbox/vaila
 
 Creation Date: 01 August 2026
-Update Date: 13 November 2026
-Version: 0.4.18
+Update Date: 14 December 2026
+Version: 0.4.19
 
 Description:
     Monocular markerless **3D** human mesh/skeleton recovery from video, using
@@ -73,6 +73,7 @@ import argparse
 import contextlib
 import csv
 import datetime as dt
+import functools
 import gzip
 import importlib
 import io
@@ -80,6 +81,7 @@ import json
 import os
 import shlex
 import sys
+import time
 import tkinter as tk
 import traceback
 import webbrowser
@@ -1283,6 +1285,24 @@ def run_sam3d_from_sam(
     fps = float(cap.get(cv2.CAP_PROP_FPS)) or 30.0
     total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
 
+    partial = bool(getattr(args, "partial", False))
+    range_start, range_stop = _parse_frame_range(getattr(args, "frame_range", None))
+    if not partial:
+        n_workers = _resolve_gpu_workers(getattr(args, "gpu_workers", "1"), total_frames)
+        if n_workers > 1:
+            cap.release()
+            return _run_sam3d_parallel(
+                video_path,
+                output_dir,
+                guidance,
+                args,
+                n_workers=n_workers,
+                total_frames=total_frames,
+                width=width,
+                height=height,
+                fps=fps,
+            )
+
     estimator = load_sam3d_estimator(
         args.weights_dir,
         device="cuda",
@@ -1336,16 +1356,42 @@ def run_sam3d_from_sam(
         np.save(output_dir / "mesh_faces.npy", faces)
         _log(f"Mesh export enabled: {faces.shape[0]} faces per person and frame")
 
+    _configure_gpu_speed(not getattr(args, "no_fast_math", False))
+    profile = bool(getattr(args, "profile_timing", False))
+    timers = {"decode": 0.0, "guidance": 0.0, "infer": 0.0, "write_submit": 0.0}
+
+    def _tick() -> float:
+        if profile:
+            with contextlib.suppress(Exception):
+                import torch
+
+                torch.cuda.synchronize()
+        return time.perf_counter()
+
+    async_io = not getattr(args, "sync_io", False)
+    io_writer = _OrderedWriter(async_io)
+    empty_cache_guard = contextlib.ExitStack()
+    empty_cache_guard.enter_context(_no_per_frame_empty_cache())
+    t_loop0 = time.perf_counter()
+
     timeline: dict[int, list[dict[str, Any]]] = {}
     stride = max(1, int(args.stride))
     n_processed = 0
     n_people = 0
     frame_idx = 0
     n_keypoints = len(names)
+    if range_start > 0:
+        cap.set(cv2.CAP_PROP_POS_FRAMES, range_start)
+        frame_idx = range_start
 
     try:
         while True:
+            if range_stop is not None and frame_idx >= range_stop:
+                break
+            t0 = time.perf_counter()
             ok, frame_bgr = cap.read()
+            timers["decode"] += time.perf_counter() - t0
+            t0 = time.perf_counter()
             if not ok:
                 break
 
@@ -1366,7 +1412,9 @@ def run_sam3d_from_sam(
                     contour_margin=int(args.contour_margin),
                     use_mask=not args.no_mask,
                 )
+                timers["guidance"] += time.perf_counter() - t0
                 if boxes is not None:
+                    t1 = _tick()
                     rgb = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2RGB)
                     # The upstream estimator is chatty (one banner per person per
                     # frame); keep our own progress line readable.
@@ -1381,6 +1429,7 @@ def run_sam3d_from_sam(
                             inference_type=str(args.inference_type),
                         )
                     instances = _instances_from_outputs(obj_ids, outputs, frame_idx=frame_idx)
+                    timers["infer"] += _tick() - t1
                     if instances:
                         n_keypoints = max(n_keypoints, len(instances[0]["keypoints_3d"]))
                     n_processed += 1
@@ -1393,13 +1442,17 @@ def run_sam3d_from_sam(
                             if inst.get("vertices") is not None
                         ]
                         if vertices:
-                            np.savez_compressed(
-                                mesh_dir / f"frame_{frame_idx:06d}.npz",
-                                obj_ids=np.asarray(
-                                    [int(i["person_id"]) for i in instances], dtype=np.int32
-                                ),
-                                vertices=np.stack(vertices, axis=0),
-                                cam_t=np.stack([inst["cam_t"] for inst in instances], axis=0),
+                            _save = np.savez_compressed if args.mesh_compress else np.savez
+                            io_writer.submit(
+                                functools.partial(
+                                    _save,
+                                    mesh_dir / f"frame_{frame_idx:06d}.npz",
+                                    obj_ids=np.asarray(
+                                        [int(i["person_id"]) for i in instances], dtype=np.int32
+                                    ),
+                                    vertices=np.stack(vertices, axis=0),
+                                    cam_t=np.stack([inst["cam_t"] for inst in instances], axis=0),
+                                )
                             )
 
             # Vertices are large; drop them once written to keep RAM bounded.
@@ -1409,22 +1462,32 @@ def run_sam3d_from_sam(
                 timeline[frame_idx] = instances
 
             if writer is not None:
-                overlay = _draw_sam_guidance(
-                    frame_bgr,
-                    frame_guidance,
-                    draw_ids=not args.no_draw_id,
-                )
-                overlay = _draw_pose_overlay(
-                    overlay,
-                    instances,
-                    edges,
-                    names,
-                    draw_ids=not args.no_draw_id,
-                    label_boxes={
-                        int(track["obj_id"]): _track_xyxy(track) for track, _ in frame_guidance
-                    },
-                )
-                writer.write(overlay)
+
+                def _write_overlay(
+                    frame_bgr=frame_bgr,
+                    frame_guidance=frame_guidance,
+                    instances=instances,
+                ) -> None:
+                    overlay = _draw_sam_guidance(
+                        frame_bgr,
+                        frame_guidance,
+                        draw_ids=not args.no_draw_id,
+                    )
+                    overlay = _draw_pose_overlay(
+                        overlay,
+                        instances,
+                        edges,
+                        names,
+                        draw_ids=not args.no_draw_id,
+                        label_boxes={
+                            int(track["obj_id"]): _track_xyxy(track) for track, _ in frame_guidance
+                        },
+                    )
+                    writer.write(overlay)
+
+                t2 = time.perf_counter()
+                io_writer.submit(_write_overlay)
+                timers["write_submit"] += time.perf_counter() - t2
 
             if frame_idx % 50 == 0:
                 _log(
@@ -1433,11 +1496,80 @@ def run_sam3d_from_sam(
                 )
             frame_idx += 1
     finally:
-        cap.release()
-        if writer is not None:
-            writer.release()
-        _release_gpu_memory()
+        try:
+            io_writer.close()
+        finally:
+            empty_cache_guard.close()
+            cap.release()
+            if writer is not None:
+                writer.release()
+            _release_gpu_memory()
 
+    if profile:
+        total = time.perf_counter() - t_loop0
+        _log(
+            f"profile-timing: total={total:.1f}s "
+            + " ".join(f"{k}={v:.1f}s" for k, v in timers.items())
+            + f" fps={frame_idx / max(total, 1e-9):.2f}"
+        )
+
+    if getattr(args, "partial", False):
+        import pickle
+
+        with (output_dir / "partial.pkl").open("wb") as fh:
+            pickle.dump(
+                {
+                    "timeline": timeline,
+                    "n_processed": n_processed,
+                    "n_people": n_people,
+                    "frame_idx": frame_idx,
+                    "n_keypoints": n_keypoints,
+                    "overlay": str(overlay_path) if writer is not None else None,
+                },
+                fh,
+                protocol=pickle.HIGHEST_PROTOCOL,
+            )
+        return {"status": "partial", "n_frames": frame_idx}
+    return _finalize_sam3d_outputs(
+        video_path,
+        output_dir,
+        guidance,
+        args,
+        timeline=timeline,
+        n_keypoints=n_keypoints,
+        frame_idx=frame_idx,
+        n_processed=n_processed,
+        n_people=n_people,
+        stride=stride,
+        width=width,
+        height=height,
+        fps=fps,
+        overlay_path=overlay_path,
+        has_overlay=writer is not None,
+    )
+
+
+def _finalize_sam3d_outputs(
+    video_path: Path,
+    output_dir: Path,
+    guidance: SamGuidance,
+    args: argparse.Namespace,
+    *,
+    timeline: dict[int, list[dict[str, Any]]],
+    n_keypoints: int,
+    frame_idx: int,
+    n_processed: int,
+    n_people: int,
+    stride: int,
+    width: int,
+    height: int,
+    fps: float,
+    overlay_path: Path,
+    has_overlay: bool,
+    extra_meta: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Write CSV/JSON/README/summary from a finished timeline (sequential or merged workers)."""
+    stem = video_path.stem
     if not timeline:
         raise RuntimeError(
             "SAM 3D Body produced no instances; check the SAM prompt, "
@@ -1473,6 +1605,7 @@ def run_sam3d_from_sam(
         "intrinsics_toml": (
             str(args.intrinsics_toml) if getattr(args, "intrinsics_toml", None) else None
         ),
+        **(extra_meta or {}),
     }
     written.append(write_predictions_json(output_dir, stem, timeline, names, meta=meta))
     written.append(
@@ -1499,7 +1632,7 @@ def run_sam3d_from_sam(
         "n_person_frames": n_people,
         "person_ids": _collect_person_ids(timeline),
         "n_keypoints": len(names),
-        "overlay": str(overlay_path) if writer is not None else None,
+        "overlay": str(overlay_path) if has_overlay else None,
         "outputs": [str(p) for p in written],
         "timestamp": dt.datetime.now().isoformat(timespec="seconds"),
     }
@@ -1511,6 +1644,300 @@ def run_sam3d_from_sam(
         f"{n_people} person-frames, ids={summary['person_ids']} -> {output_dir}"
     )
     return summary
+
+
+def _parse_frame_range(text: str | None) -> tuple[int, int | None]:
+    """``"A:B"`` -> ``(A, B)``; ``"A:"`` -> ``(A, None)``; ``None`` -> ``(0, None)``."""
+    if not text:
+        return 0, None
+    start_s, _, stop_s = str(text).partition(":")
+    start = int(start_s) if start_s.strip() else 0
+    stop = int(stop_s) if stop_s.strip() else None
+    return max(0, start), stop
+
+
+#: Rough VRAM cost of one SAM 3D Body worker (weights + activations + CUDA context),
+#: measured ~4.3 GB on an RTX 5090 (``nvidia-smi``); rounded up for fragmentation.
+GPU_WORKER_VRAM_GIB = 5.0
+GPU_WORKERS_MAX_AUTO = 3
+MIN_FRAMES_PER_WORKER = 200
+
+
+def _vram_worker_cap() -> int | None:
+    """Workers that fit in the free VRAM of GPU 0 (>= 1), or ``None`` when CUDA is unavailable."""
+    try:
+        import torch
+
+        free_bytes, _total = torch.cuda.mem_get_info(0)
+    except Exception:  # noqa: BLE001 - no CUDA
+        return None
+    return max(1, int((free_bytes / (1024**3) - 1.5) // GPU_WORKER_VRAM_GIB))
+
+
+def _resolve_gpu_workers(value: Any, total_frames: int) -> int:
+    """``"auto"`` -> from free VRAM / CPU cores / clip length; an integer is honoured (>=1).
+
+    An explicit integer is clamped to what the free VRAM allows (with a warning), so
+    ``--gpu-workers 2`` on an 8 GB card runs one worker instead of running out of memory.
+    """
+    text = str(value if value is not None else "1").strip().lower()
+    frames_cap = max(1, int(total_frames) // MIN_FRAMES_PER_WORKER) if total_frames > 0 else 1
+    by_vram = _vram_worker_cap()
+    if text != "auto":
+        try:
+            requested = max(1, int(text))
+        except ValueError:
+            return 1
+        if by_vram is not None and requested > by_vram:
+            _log(
+                f"WARNING: --gpu-workers {requested} needs ~{requested * GPU_WORKER_VRAM_GIB:.0f} GiB "
+                f"of free VRAM; using {by_vram}"
+            )
+            return by_vram
+        return requested
+    if by_vram is None:  # no CUDA: stay sequential
+        return 1
+    by_cpu = max(1, (os.cpu_count() or 2) // 2)
+    return max(1, min(GPU_WORKERS_MAX_AUTO, by_vram, by_cpu, frames_cap))
+
+
+def _pump_worker_output(proc: Any, prefix: str) -> Any:
+    import threading
+
+    def _run() -> None:
+        assert proc.stdout is not None
+        for line in proc.stdout:
+            sys.stdout.write(f"{prefix} {line}")
+            sys.stdout.flush()
+
+    thread = threading.Thread(target=_run, daemon=True)
+    thread.start()
+    return thread
+
+
+def _run_sam3d_parallel(
+    video_path: Path,
+    output_dir: Path,
+    guidance: SamGuidance,
+    args: argparse.Namespace,
+    *,
+    n_workers: int,
+    total_frames: int,
+    width: int,
+    height: int,
+    fps: float,
+) -> dict[str, Any]:
+    """Split the clip into contiguous frame ranges, one SAM 3D Body process per range.
+
+    Frames are independent (SAM 3 already owns identity), so each worker writes a partial
+    timeline + its mesh files; this coordinator merges them and writes the usual outputs.
+    """
+    import pickle
+    import shutil
+    import subprocess
+
+    n_workers = max(1, min(n_workers, max(1, total_frames)))
+    length = -(-total_frames // n_workers)
+    bounds = [
+        (k * length, (k + 1) * length if k < n_workers - 1 else None) for k in range(n_workers)
+    ]
+    _log(
+        f"gpu-workers={n_workers}: frame ranges "
+        + ", ".join(f"{a}:{'' if b is None else b}" for a, b in bounds)
+    )
+    parts_root = output_dir / "_gpu_workers"
+    shutil.rmtree(parts_root, ignore_errors=True)
+    parts_root.mkdir(parents=True, exist_ok=True)
+
+    procs: list[tuple[Any, Path, Any]] = []
+    for k, (a, b) in enumerate(bounds):
+        part_dir = parts_root / f"part_{k:02d}"
+        part_dir.mkdir(parents=True, exist_ok=True)
+        cmd = build_worker_command(
+            video_path, output_dir.parent, part_dir, args, sam_dir=guidance.sam_dir
+        )
+        cmd += ["--partial", "--frame-range", f"{a}:{'' if b is None else b}"]
+        cmd += ["--gpu-workers", "1"]
+        _log(f"worker {k} CLI: " + shlex.join(cmd))
+        proc = subprocess.Popen(  # noqa: S603 - our own interpreter and script
+            cmd,
+            env=os.environ.copy(),
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            bufsize=1,
+        )
+        procs.append((proc, part_dir, _pump_worker_output(proc, f"[w{k}]")))
+
+    codes = []
+    for proc, _part, thread in procs:
+        codes.append(proc.wait())
+        thread.join()
+    if any(codes):
+        raise RuntimeError(f"gpu-workers: worker exit codes {codes}; parts kept in {parts_root}")
+
+    timeline: dict[int, list[dict[str, Any]]] = {}
+    n_processed = n_people = frame_idx = n_keypoints = 0
+    overlay_parts: list[Path] = []
+    mesh_dir = output_dir / "meshes"
+    for _proc, part_dir, _thread in procs:
+        with (part_dir / "partial.pkl").open("rb") as fh:
+            data = pickle.load(fh)  # noqa: S301 - written by our own worker just above
+        timeline.update(data["timeline"])
+        n_processed += int(data["n_processed"])
+        n_people += int(data["n_people"])
+        frame_idx = max(frame_idx, int(data["frame_idx"]))
+        n_keypoints = max(n_keypoints, int(data["n_keypoints"]))
+        if data.get("overlay"):
+            overlay_parts.append(Path(data["overlay"]))
+        part_meshes = part_dir / "meshes"
+        if part_meshes.is_dir():
+            mesh_dir.mkdir(parents=True, exist_ok=True)
+            for f in part_meshes.iterdir():
+                os.replace(f, mesh_dir / f.name)
+        faces = part_dir / "mesh_faces.npy"
+        if faces.is_file() and not (output_dir / "mesh_faces.npy").exists():
+            os.replace(faces, output_dir / "mesh_faces.npy")
+
+    overlay_path = output_dir / f"{video_path.stem}_sam3dinov3_overlay.mp4"
+    has_overlay = False
+    if overlay_parts and len(overlay_parts) == len(procs):
+        has_overlay = _concat_overlay_segments(overlay_parts, overlay_path)
+    if has_overlay or not overlay_parts:
+        shutil.rmtree(parts_root, ignore_errors=True)
+    else:
+        _log(f"WARNING: overlay segments kept in {parts_root} (ffmpeg concat failed)")
+
+    return _finalize_sam3d_outputs(
+        video_path,
+        output_dir,
+        guidance,
+        args,
+        timeline=timeline,
+        n_keypoints=n_keypoints,
+        frame_idx=frame_idx,
+        n_processed=n_processed,
+        n_people=n_people,
+        stride=max(1, int(args.stride)),
+        width=width,
+        height=height,
+        fps=fps,
+        overlay_path=overlay_path,
+        has_overlay=has_overlay,
+        extra_meta={"gpu_workers": n_workers},
+    )
+
+
+def _concat_overlay_segments(segments: list[Path], out_path: Path) -> bool:
+    """Lossless concat of same-codec overlay segments; False when it cannot be done."""
+    import shutil
+    import subprocess
+
+    ffmpeg = shutil.which("ffmpeg")
+    if ffmpeg is None or any(seg.suffix.lower() != ".mp4" or not seg.is_file() for seg in segments):
+        return False
+    list_file = out_path.with_suffix(".concat.txt")
+    list_file.write_text(
+        "".join(f"file '{seg.resolve().as_posix()}'\n" for seg in segments), encoding="utf-8"
+    )
+    try:
+        result = subprocess.run(  # noqa: S603
+            [
+                ffmpeg,
+                "-y",
+                "-loglevel",
+                "error",
+                "-f",
+                "concat",
+                "-safe",
+                "0",
+                "-i",
+                str(list_file),
+                "-c",
+                "copy",
+                str(out_path),
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+    finally:
+        list_file.unlink(missing_ok=True)
+    if result.returncode != 0:
+        _log(f"WARNING: ffmpeg concat failed: {result.stderr.strip()[:300]}")
+        return False
+    return out_path.is_file()
+
+
+def _configure_gpu_speed(enable: bool) -> None:
+    """TF32 + cuDNN autotune for the fp32 parts (decoders, MHR); crops have a fixed shape."""
+    if not enable:
+        return
+    with contextlib.suppress(Exception):
+        import torch
+
+        if torch.cuda.is_available():
+            torch.backends.cuda.matmul.allow_tf32 = True
+            torch.backends.cudnn.allow_tf32 = True
+            torch.backends.cudnn.benchmark = True
+            torch.set_float32_matmul_precision("high")
+
+
+@contextlib.contextmanager
+def _no_per_frame_empty_cache():
+    """Upstream calls ``torch.cuda.empty_cache()`` every frame (a sync + cudaFree churn)."""
+    try:
+        import torch
+    except Exception:  # noqa: BLE001
+        yield
+        return
+    original = torch.cuda.empty_cache
+    setattr(torch.cuda, "empty_cache", lambda: None)  # noqa: B010
+    try:
+        yield
+    finally:
+        setattr(torch.cuda, "empty_cache", original)  # noqa: B010
+
+
+class _OrderedWriter:
+    """Single worker thread: overlay/mesh writes keep frame order while the GPU keeps running."""
+
+    def __init__(self, enabled: bool, max_pending: int = 8) -> None:
+        self._enabled = enabled
+        self._error: BaseException | None = None
+        if enabled:
+            import queue
+            import threading
+
+            self._q: Any = queue.Queue(maxsize=max_pending)
+            self._thread = threading.Thread(target=self._run, daemon=True)
+            self._thread.start()
+
+    def _run(self) -> None:
+        while True:
+            fn = self._q.get()
+            if fn is None:
+                return
+            try:
+                if self._error is None:
+                    fn()
+            except BaseException as exc:  # noqa: BLE001 - re-raised in submit/close
+                self._error = exc
+
+    def submit(self, fn: Any) -> None:
+        if self._error is not None:
+            raise self._error
+        if self._enabled:
+            self._q.put(fn)
+        else:
+            fn()
+
+    def close(self) -> None:
+        if self._enabled:
+            self._q.put(None)
+            self._thread.join()
+        if self._error is not None:
+            raise self._error
 
 
 @contextlib.contextmanager
@@ -1678,6 +2105,15 @@ def build_worker_command(
         cmd.append("--keep-sam-masks")
     if args.verbose_model:
         cmd.append("--verbose-model")
+    _add_if_value(cmd, "--gpu-workers", getattr(args, "gpu_workers", None))
+    for flag, attr in (
+        ("--profile-timing", "profile_timing"),
+        ("--no-fast-math", "no_fast_math"),
+        ("--sync-io", "sync_io"),
+        ("--mesh-compress", "mesh_compress"),
+    ):
+        if getattr(args, attr, False):
+            cmd.append(flag)
     return cmd
 
 
@@ -1730,6 +2166,7 @@ def _format_gui_cli(settings: Sam3dGuiSettings) -> list[str]:
     cmd = [
         "uv",
         "run",
+        "--no-sync",  # a bare `uv run` would swap CUDA torch for the CPU wheels
         "python",
         "-u",
         "vaila/sam3dinov3.py",
@@ -2192,6 +2629,36 @@ def _build_parser() -> argparse.ArgumentParser:
         "--save-mesh",
         action="store_true",
         help="Write per-frame MHR vertices to meshes/*.npz (large)",
+    )
+    parser.add_argument(
+        "--profile-timing",
+        action="store_true",
+        help="Print per-stage timing (decode/guidance/inference/write) at the end",
+    )
+    parser.add_argument(
+        "--gpu-workers",
+        default="1",
+        help=(
+            "Parallel SAM 3D Body processes on the same GPU (frame ranges): an integer or "
+            "'auto' (free VRAM / ~5 GiB per worker, max 3). Default 1."
+        ),
+    )
+    parser.add_argument("--partial", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--frame-range", default=None, help=argparse.SUPPRESS)
+    parser.add_argument(
+        "--no-fast-math",
+        action="store_true",
+        help="Disable TF32 + cuDNN autotune (bit-exact fp32 for the non-bf16 parts)",
+    )
+    parser.add_argument(
+        "--sync-io",
+        action="store_true",
+        help="Write overlay/mesh synchronously in the inference loop (debug)",
+    )
+    parser.add_argument(
+        "--mesh-compress",
+        action="store_true",
+        help="Use zlib-compressed mesh .npz (smaller, slower)",
     )
     parser.add_argument("--no-overlay", action="store_true")
     parser.add_argument("--no-draw-id", action="store_true")

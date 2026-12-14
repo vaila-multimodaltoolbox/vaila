@@ -709,7 +709,7 @@ def test_gui_cli_mirror_is_reproducible(tmp_path: Path):
         weights_dir=None,
     )
     cmd = _format_gui_cli(settings)
-    assert cmd[:5] == ["uv", "run", "python", "-u", "vaila/sam3dinov3.py"]
+    assert cmd[:6] == ["uv", "run", "--no-sync", "python", "-u", "vaila/sam3dinov3.py"]
     assert cmd[cmd.index("-t") + 1] == "athlete"
     assert "--save-mesh" in cmd
     assert "--no-mask" not in cmd  # use_mask=True is the default
@@ -718,7 +718,7 @@ def test_gui_cli_mirror_is_reproducible(tmp_path: Path):
     # The printed CLI must be parseable by this module's own parser.
     from vaila.sam3dinov3 import _build_parser
 
-    parsed = _build_parser().parse_args(cmd[5:])
+    parsed = _build_parser().parse_args(cmd[6:])
     assert parsed.text == "athlete"
     assert parsed.save_mesh is True
     assert parsed.stride == 2
@@ -813,3 +813,43 @@ def test_resolve_auto_resume_output_base_is_shared_from_sam3sapiens2_and_uses_mo
     )
     assert is_resume is True
     assert output_base == dinov3_run
+
+
+def test_parse_frame_range():
+    from vaila.sam3dinov3 import _parse_frame_range
+
+    assert _parse_frame_range(None) == (0, None)
+    assert _parse_frame_range("100:") == (100, None)
+    assert _parse_frame_range("100:250") == (100, 250)
+    assert _parse_frame_range(":50") == (0, 50)
+
+
+def test_resolve_gpu_workers_explicit_and_bounds(monkeypatch):
+    import vaila.sam3dinov3 as mod
+    from vaila.sam3dinov3 import _resolve_gpu_workers
+
+    monkeypatch.setattr(mod, "_vram_worker_cap", lambda: 8)  # plenty of VRAM (5090-like)
+    assert _resolve_gpu_workers("1", 2000) == 1
+    assert _resolve_gpu_workers("3", 2000) == 3
+    assert _resolve_gpu_workers("0", 2000) == 1
+    assert _resolve_gpu_workers("bogus", 2000) == 1
+    assert 1 <= _resolve_gpu_workers("auto", 150) <= 1  # too short to split
+
+
+def test_resolve_gpu_workers_clamped_to_vram(monkeypatch):
+    import vaila.sam3dinov3 as mod
+
+    monkeypatch.setattr(mod, "_vram_worker_cap", lambda: 1)  # 8 GB card
+    assert mod._resolve_gpu_workers("3", 2000) == 1
+    assert mod._resolve_gpu_workers("auto", 2000) == 1
+    monkeypatch.setattr(mod, "_vram_worker_cap", lambda: None)  # no CUDA: explicit is honoured
+    assert mod._resolve_gpu_workers("3", 2000) == 3
+    assert mod._resolve_gpu_workers("auto", 2000) == 1
+
+
+def test_gpu_workers_flags_reach_worker_command(tmp_path):
+    from vaila.sam3dinov3 import _build_parser, build_worker_command
+
+    args = _build_parser().parse_args(["-i", str(tmp_path / "v.mp4"), "--gpu-workers", "auto"])
+    cmd = build_worker_command(tmp_path / "v.mp4", tmp_path, tmp_path / "o", args, sam_dir=None)
+    assert cmd[cmd.index("--gpu-workers") + 1] == "auto"

@@ -124,6 +124,11 @@ uv run python -u vaila/sam3dinov3.py -i clip.mp4 -o /tmp/out --dry-run
 | `--contour-margin`       | `8`       | Dilation (px) applied to the SAM silhouette                     |
 | `--max-persons`          | `32`      | Cap on people per frame                                        |
 | `--save-mesh`            | off       | Write per-frame MHR vertices to `meshes/*.npz` (large)          |
+| `--profile-timing` | off | Print per-stage timing (decode / guidance / inference / write) at the end |
+| `--no-fast-math` | off | Disable TF32 + cuDNN autotune (default on for CUDA GPUs) |
+| `--sync-io` | off | Write overlay/mesh synchronously (default: ordered background writer thread) |
+| `--mesh-compress` | off | zlib-compress `meshes/*.npz` (smaller, slower; default is uncompressed) |
+| `--gpu-workers` | 1 | N parallel SAM 3D Body processes on one GPU (frame ranges, merged automatically); integer or `auto`. Measured on an RTX 5090 (1 person, 2084 frames): no speed-up over 1 (8m55 vs 7m53 total) because the GPU time-slices processes — keep 1 unless you have MPS/multiple GPUs |
 | `--no-overlay`           | off       | Skip the overlay video                                          |
 | `--dry-run`              | off       | Validate and print the plan, no GPU inference                   |
 | `--resume RUN_DIR`       | –         | Continue an interrupted batch (explicit pin)                    |
