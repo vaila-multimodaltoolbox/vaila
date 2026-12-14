@@ -1,5 +1,5 @@
 """
-Shared pytest fixtures: keep every test away from the user's real AI Track files.
+Shared pytest fixtures: keep every test away from the user's real AI Track files and GPU profile.
 
 The AI Track network lives in a user-chosen folder (``VAILA_AI_MODELS_HOME``,
 ``~/.vaila/ai_models.json`` or the legacy ``vaila/models/ai_tracker``). Without isolation a
@@ -14,6 +14,10 @@ test that saves a discriminator would write into the real folder. This autouse f
 
 A test that needs a legacy folder patches ``ai_tracker_store.LEGACY_DIR`` itself.
 
+The learned per-machine GPU profile (``vaila.gpu_profile``, ``~/.vaila/gpu_profile.json``) gets
+the same treatment: ``VAILA_GPU_PROFILE`` points at a fresh temporary file in every test and a
+session guard checks that the real file was not created or changed.
+
 Author: Paulo Roberto Pereira Santiago
 Update Date: 24 November 2026
 Version: 0.4.19
@@ -21,6 +25,7 @@ Version: 0.4.19
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 import pytest
@@ -60,4 +65,35 @@ def _real_ai_tracker_files_untouched():
     assert after == before, (
         "a test changed the real AI Track folders (legacy folder, ~/.vaila/ai_models.json or "
         f"~/vaila_ai_models): before={before} after={after}"
+    )
+
+
+def _real_gpu_profile_state() -> tuple[bool, int | None, int | None]:
+    path = Path.home() / ".vaila" / "gpu_profile.json"
+    try:
+        st = path.stat()
+    except OSError:
+        return (False, None, None)
+    return (True, st.st_mtime_ns, st.st_size)
+
+
+@pytest.fixture(autouse=True)
+def _isolate_gpu_profile(tmp_path_factory, monkeypatch):
+    """Point ``VAILA_GPU_PROFILE`` at a temporary file (an environment variable, so subprocesses
+    started by a test inherit it). The file does not exist until a test records something."""
+    profile = tmp_path_factory.mktemp("gpu_profile_home") / "gpu_profile.json"
+    monkeypatch.setenv("VAILA_GPU_PROFILE", str(profile))
+    yield profile
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _real_gpu_profile_untouched():
+    real_override = os.environ.get("VAILA_GPU_PROFILE", "")
+    before = _real_gpu_profile_state()
+    yield
+    after = _real_gpu_profile_state()
+    assert after == before, (
+        "a test changed the real GPU profile ~/.vaila/gpu_profile.json "
+        f"(VAILA_GPU_PROFILE was {real_override!r} at session start): "
+        f"before={before} after={after}"
     )

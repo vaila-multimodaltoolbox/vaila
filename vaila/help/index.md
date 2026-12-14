@@ -8,7 +8,7 @@
 
 [Project documentation](../../docs/index.md) · [GitHub](https://github.com/vaila-multimodaltoolbox/vaila) · [README](../../README.md)
 
-**Documented topics:** 150 | **Categories:** 7 | **Generated on:** 09/12/2026 (v0.4.19)
+**Documented topics:** 151 | **Categories:** 7 | **Generated on:** 12/12/2026 (v0.4.19)
 
 This page lists every help topic under `vaila/help/` with links to HTML and Markdown.
 
@@ -276,7 +276,7 @@ This page lists every help topic under `vaila/help/` with links to HTML and Mark
 - **videoprocessor** — This script allows users to process and edit video files, enabling batch processing of videos. Users can choose between two main operations: 1. Merging a vid...
   - [HTML](videoprocessor.html) · [Markdown](videoprocessor.md)
 
-## Utils (10)
+## Utils (11)
 
 - **backup_markerless** — This script performs batch processing of videos for 2D pose estimation using
   - [HTML](backup_markerless.html) · [Markdown](backup_markerless.md)
@@ -286,6 +286,8 @@ This page lists every help topic under `vaila/help/` with links to HTML and Mark
   - [HTML](dialogsuser_cluster.html) · [Markdown](dialogsuser_cluster.md)
 - **dlc2vaila** — This script converts DLC (DeepLabCut) CSV files into a format compatible with
   - [HTML](dlc2vaila.html) · [Markdown](dlc2vaila.md)
+- **gpu_profile** — gpu_profile keeps a small per-machine profile that vailá learns by itself: what the computer is (GPU, VRAM, driver, torch) and what the heavy video-AI tools...
+  - [HTML](gpu_profile.html) · [Markdown](gpu_profile.md)
 - **markerless_2d_analysis_nvidia** — This script performs batch processing of videos for 2D pose estimation using MediaPipe's Pose model with NVIDIA GPU acceleration. It is identical to the CPU...
   - [HTML](markerless_2d_analysis_nvidia.html) · [Markdown](markerless_2d_analysis_nvidia.md)
 - **mpangles** — The MP Angles module calculates absolute and relative joint angles from landmark coordinates obtained from MediaPipe pose estimation. It processes CSV files...

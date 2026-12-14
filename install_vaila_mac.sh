@@ -23,7 +23,7 @@
 #                                                                                       #
 # Author: Prof. Dr. Paulo R. P. Santiago                                                #
 # Creation: 20 November 2025                                                            #
-# Update: 10 December 2026
+# Update: 12 December 2026
 # Version: 0.4.19
 # OS: macOS (Apple Silicon or Intel)                                                    #
 #########################################################################################
@@ -768,6 +768,16 @@ if [[ "${USE_GPU:-false}" == true ]]; then
 fi
 echo ""
 echo "PyTorch, torchvision, ultralytics, and boxmot are installed via uv sync from pyproject.toml."
+
+# Detect this machine's hardware (RAM, GPU/MPS) and save its profile (~/.vaila/gpu_profile.json).
+# Read-only; runs no model and never fails the install. Skip with VAILA_SKIP_GPU_PROFILE=1.
+if [[ "${VAILA_SKIP_GPU_PROFILE:-0}" != "1" ]]; then
+    echo ""
+    echo "Detecting hardware and saving the machine profile (~/.vaila/gpu_profile.json)..."
+    echo "(macOS has no CUDA GPU; CPU/MPS defaults will be used.)"
+    (cd "$VAILA_HOME" && UV_NO_SYNC=1 uv run --no-sync python -m vaila.gpu_profile detect --write) \
+        || echo "GPU profile skipped; vailá will detect your hardware on first run"
+fi
 
 if [[ "$USE_SAM_EXTRA" == true ]]; then
     echo ""

@@ -49,7 +49,7 @@
             <p><strong>Category:</strong> Multimodal Analysis / Video Segmentation</p>
             <p><strong>File:</strong> vaila/vaila_sam.py</p>
             <p><strong>Version:</strong> 0.4.19</p>
-            <p><strong>Updated:</strong> 19 November 2026</p>
+            <p><strong>Updated:</strong> 12 December 2026</p>
             <p><strong>Authors:</strong> Paulo Santiago, Sergio Barroso, Felipe Dias, Lennin Abrão</p>
             <p><strong>GUI Interface:</strong> Yes (Tkinter batch dialog when no CLI args)</p>
             <p><strong>CLI Interface:</strong> Yes (<code>-i</code>, <code>-o</code>, <code>-t</code>, ...)</p>
@@ -67,7 +67,7 @@
             <p><strong>Main features:</strong></p>
             <ul>
                 <li>Text-prompt video segmentation with SAM 3 (<code>sam3.pt</code>)</li>
-                <li>Automatic VRAM management (auto-sizes to GPU memory)</li>
+                <li>Automatic VRAM management: a measured estimator plans the run before the model loads and goes straight to chunks when the clip is longer than the GPU holds (<code>path=chunked(auto)</code>); the machine learns its own chunk size in <code>~/.vaila/gpu_profile.json</code> (see <a href="#vram-plan">VRAM plan, chunks and the machine profile</a> and <a href="gpu_profile.html">gpu_profile</a>)</li>
                 <li>Batch processing (directory of videos or single file)</li>
                 <li>Overlay MP4 output with coloured masks (temporally nearest SAM keyframe when <code>--max-frames</code> subsamples input)</li>
                 <li>Per-frame mask PNG output</li>
@@ -175,7 +175,7 @@ uv run vaila/vaila_sam.py -i videos_dir/ -o output/ -t player
 uv run vaila/vaila_sam.py -i video.mp4 -o output/ -t person \
   --max-frames 48 --max-input-long-edge 1280 --no-png
 
-# Smoke / dry-run (prints effective settings, detected weights, and retry ladder)
+# Smoke / dry-run (prints effective settings, detected weights and the per-video session plan)
 uv run vaila/vaila_sam.py -i video.mp4 -o output/ -t person --dry-run</code></pre>
 
         <div class="info-box">
@@ -183,8 +183,9 @@ uv run vaila/vaila_sam.py -i video.mp4 -o output/ -t person --dry-run</code></pr
             <ul>
                 <li>The script runs each video in an <strong>isolated subprocess</strong> by default (even for a single video).</li>
                 <li>Each CUDA worker owns a process group. Descendants are terminated after exit, and the coordinator waits for free VRAM to return within 512 MiB of its baseline. A 45-second timeout stops the batch before an OOM cascade.</li>
-                <li>If SAM3 exhausts its OOM retry ladder, the per-video subprocess exits and the <strong>coordinator</strong> automatically runs the <strong>chunked divide-and-conquer</strong> fallback from a clean GPU state.</li>
-                <li>Chunked fallback retries the complete video at 48 → 24 → 16 frames when needed. Partial chunk sets are never merged or reported as success.</li>
+                <li><strong>Since v0.4.19 a CUDA OOM while propagating never retries inside the same process.</strong> SAM3 leaves orphan tensors on the GPU that Python cannot free, so a retry in the same process only fails again. The per-video subprocess exits at once (<code>SAM3_NEEDS_CHUNKING</code>, exit 7) and the <strong>coordinator</strong> runs the <strong>chunked divide-and-conquer</strong> path from a clean GPU state. The old cascade of lowering the resolution (1280 → 960 → 640 → 512) and the frame ladder 64 → 32 → … → 1 were removed.</li>
+                <li>The number of frames already propagated when the OOM hit gives a chunk hint, <code>chunk_hint = max(16, 0.7 × propagated frames)</code>, written to <code>_sam3_chunk_hint.json</code> and used as an upper bound for the chunk size. An explicit <code>--chunk-size</code> always wins.</li>
+                <li>If a chunk fails, the chunk size is halved (down to 16) and the complete video is retried. Partial chunk sets are never merged or reported as success.</li>
                 <li><code>sam_frames_meta.csv</code> must prove coverage of every source frame before the run is accepted.</li>
             </ul>
         </div>
@@ -286,13 +287,13 @@ uv run vaila/vaila_sam.py -i video.mp4 -o output/ -t person --dry-run</code></pr
             </tr>
             <tr>
               <td style="padding:6px; border:1px solid #ddd;"><code>CUDA out of memory</code> (Python exception)</td>
-              <td style="padding:6px; border:1px solid #ddd;">VRAM OOM during inference.</td>
-              <td style="padding:6px; border:1px solid #ddd;">Drop <code>--max-input-long-edge</code> to <code>1280</code>/<code>960</code>, or add <code>--frame-by-frame</code> (loses temporal tracking).</td>
+              <td style="padding:6px; border:1px solid #ddd;">VRAM OOM during inference. Since v0.4.19 the process exits and the coordinator re-runs the clip in chunks automatically (hint 0.7 × propagated frames).</td>
+              <td style="padding:6px; border:1px solid #ddd;">Usually nothing to do. If chunks still fail: <code>--chunked --chunk-size 32</code>, drop <code>--max-input-long-edge</code> to <code>1280</code>/<code>960</code>, or add <code>--frame-by-frame</code> (loses temporal tracking). Check for another process using the GPU (<code>nvidia-smi</code>).</td>
             </tr>
             <tr>
               <td style="padding:6px; border:1px solid #ddd;"><code>SAM3_NEEDS_CHUNKING</code> or <code>subprocess exit=7 (EXIT_NEEDS_CHUNKING)</code></td>
-              <td style="padding:6px; border:1px solid #ddd;">Per-video child exhausted its OOM ladder, or an extreme temporal subsample would require an impractically low temp-video FPS (for example <code>max_frames=1</code> on a long broadcast).</td>
-              <td style="padding:6px; border:1px solid #ddd;">The coordinator already runs the chunked divide-and-conquer fallback automatically. For normal long clips prefer auto <code>max_frames</code> or <code>--max-frames 128</code>/<code>256</code>; keep <code>1</code> for short diagnostics only.</td>
+              <td style="padding:6px; border:1px solid #ddd;">The per-video child hit a CUDA OOM while propagating (it exits without retrying), or an extreme temporal subsample would require an impractically low temp-video FPS (for example <code>max_frames=1</code> on a long broadcast).</td>
+              <td style="padding:6px; border:1px solid #ddd;">The coordinator already runs the chunked divide-and-conquer path automatically. For normal long clips leave <code>max_frames</code> on auto (the planner chooses chunks) or pass <code>--max-frames 128</code>/<code>256</code>; keep <code>1</code> for short diagnostics only.</td>
             </tr>
             <tr>
               <td style="padding:6px; border:1px solid #ddd;"><code>[sam_postprocess] FAILED … Cannot determine frame size</code> after a <strong>chunked</strong> run with <code>*_sam_overlay.avi</code></td>
@@ -456,8 +457,29 @@ uv run vaila/sam_postprocess.py out_parent/processed_sam_…/video_stem --mode a
                 <td><code>--chunk-size</code></td>
                 <td>—</td>
                 <td>int</td>
-                <td>auto (≤48)</td>
-                <td>Chunk length for divide-and-conquer fallback</td>
+                <td>auto (VRAM estimator + machine profile)</td>
+                <td>Chunk length for divide-and-conquer (fallback, <code>--chunked</code> or the automatic choice). Always wins over the estimator, the profile and the OOM hint. Larger = fewer model reloads and fewer ID seams, more VRAM per chunk; not more speed (measured)</td>
+            </tr>
+            <tr>
+                <td><code>--chunked</code></td>
+                <td>—</td>
+                <td>flag</td>
+                <td>—</td>
+                <td>Process in chunks from the start (skip the single pass). Chunk length = <code>--chunk-size</code>, else the VRAM estimator (see the <code>[SAM3 GPU]</code> line)</td>
+            </tr>
+            <tr>
+                <td><code>--no-auto-chunk</code></td>
+                <td>—</td>
+                <td>flag</td>
+                <td>—</td>
+                <td>Do not choose chunks automatically when the clip has more frames than the estimated <code>safe_frames</code> (old behaviour: single pass; with auto <code>max-frames</code> the clip is temporally subsampled). An explicit <code>--max-frames</code> already disables the automatic choice</td>
+            </tr>
+            <tr>
+                <td><code>--no-gpu-profile</code></td>
+                <td>—</td>
+                <td>flag</td>
+                <td>—</td>
+                <td>Do not read or write the learned per-machine profile (<code>~/.vaila/gpu_profile.json</code>, or <code>$VAILA_GPU_PROFILE</code>); chunk sizes then come from the VRAM estimator only. <code>VAILA_GPU_PROFILE=off</code> does the same</td>
             </tr>
             <tr>
                 <td><code>--overlay-rich</code> / <code>--no-overlay-rich</code></td>
@@ -719,17 +741,17 @@ uv run vaila/sam_postprocess.py out_parent/processed_sam_…/video_stem --mode a
         <!-- ============================================================ -->
         <h2>VRAM Management</h2>
 
-        <p>SAM 3 loads <strong>all session frames</strong> onto the GPU. Long clips can exceed VRAM.</p>
+        <p>SAM 3 loads <strong>all session frames</strong> onto the GPU (each as a 1008×1008 fp16 image) and keeps tracker state for every propagated frame. Long clips can exceed VRAM, so since v0.4.19 <i>vailá</i> plans the run <strong>before</strong> loading the model.</p>
 
         <table>
             <tr><th>Strategy</th><th>How</th></tr>
             <tr>
                 <td>Auto (default)</td>
-                <td>vailá picks a frame cap from your GPU VRAM size (see <code>[SAM3 VRAM]</code> in terminal output)</td>
+                <td>the estimator below decides single pass or chunks from the <strong>currently free</strong> GPU VRAM (see <code>[SAM3 GPU]</code> in the terminal)</td>
             </tr>
             <tr>
                 <td>Environment variable</td>
-                <td><code>SAM3_MAX_FRAMES=80</code> (or <code>VAILA_SAM3_MAX_FRAMES</code>)</td>
+                <td><code>SAM3_MAX_FRAMES=80</code> (an explicit cap turns the automatic chunk decision off)</td>
             </tr>
             <tr>
                 <td>CLI override</td>
@@ -740,6 +762,10 @@ uv run vaila/sam_postprocess.py out_parent/processed_sam_…/video_stem --mode a
                 <td><code>--max-frames 0</code> (large VRAM only)</td>
             </tr>
             <tr>
+                <td>Force chunks</td>
+                <td><code>--chunked</code> (optionally with <code>--chunk-size N</code>)</td>
+            </tr>
+            <tr>
                 <td>Frame-by-frame fallback</td>
                 <td><code>--frame-by-frame</code> (loses temporal tracking)</td>
             </tr>
@@ -748,6 +774,66 @@ uv run vaila/sam_postprocess.py out_parent/processed_sam_…/video_stem --mode a
         <div class="info-box">
             <strong>PYTORCH_CUDA_ALLOC_CONF:</strong> vailá auto-sets
             <code>expandable_segments:True</code> to reduce CUDA OOM from memory fragmentation.
+        </div>
+
+        <h3 id="vram-plan">VRAM plan, chunks and the machine profile</h3>
+        <p><strong>Measured cost (RTX 4090 only).</strong> The estimator was recalibrated on 2026-12-12 with a 400-frame 1080p clip (about 4 people), chunks of 32, 64, 96 and 128 frames:</p>
+        <table>
+            <tr><th>Chunk (frames)</th><th>Worst-chunk VRAM peak</th></tr>
+            <tr><td>32</td><td>5.72 GiB</td></tr>
+            <tr><td>64</td><td>6.76 GiB</td></tr>
+            <tr><td>96</td><td>7.60 GiB</td></tr>
+            <tr><td>128</td><td>8.44 GiB</td></tr>
+        </table>
+        <table>
+            <tr><th>Quantity</th><th>Value</th><th>Where it comes from</th></tr>
+            <tr><td>Cost per frame, worst peak</td><td>about <strong>29 MiB</strong></td><td>5.81 MiB image (1008×1008×3 fp16) + about 24 MiB of tracker state (<code>SAM3_TRACKED_MIB</code>; about 26 MiB in steady state)</td></tr>
+            <tr><td>Fixed part</td><td>about <strong>4.8 GiB</strong></td><td>model 3.35 GiB + about 1.45 GiB of activations</td></tr>
+            <tr><td>Speed</td><td>about <strong>0.35 s per frame</strong>, practically the same for any chunk size</td><td>the same runs</td></tr>
+        </table>
+        <ul>
+            <li><strong>A bigger chunk does not speed anything up.</strong> Fewer chunks means fewer boundaries where IDs must be re-linked, but the time per frame did not change measurably between 32 and 128 frames, nor in the five-run sequence below.</li>
+            <li>The estimator is <code>safe_frames = (free VRAM − model 3.4 − activations 1.5 − headroom 1.5 GiB) / per-frame cost</code>, capped by a ceiling per GPU class; chunks use 85 % of that on GPUs with 16 GiB or more (GPUs below 16 GiB keep a cap of 48 frames). The earlier guess of 70 MiB of tracker state per frame (from one RTX 5090 log) was 2.9× too high.</li>
+            <li><strong>Chunks from the start.</strong> When the clip has more frames than <code>safe_frames</code> (and no <code>--max-frames</code> was given), the coordinator goes straight to chunks and prints <code>[SAM3] path=chunked(auto) frames=N chunk=C</code>. <code>--no-auto-chunk</code> restores the old single pass. The single pass has been measured only on one 400-frame 1080p clip.</li>
+            <li><strong>Only one GPU model was measured.</strong> Values for 8, 12, 16 and 32 GiB cards (RTX 3090 and 5090 included) are <strong>extrapolations</strong> from the 4090 numbers until the machine learns its own limits. Any statement that a given card is faster is an estimate, not a measurement.</li>
+        </ul>
+
+        <p><strong>Learned machine profile.</strong> After each video <i>vailá</i> records the measured chunks and OOMs in <code>~/.vaila/gpu_profile.json</code> (module <a href="gpu_profile.html">gpu_profile</a>). The rule for the next automatic chunk, in order:</p>
+        <ul>
+            <li><strong>No linear fit and no known OOM:</strong> the chunk is <code>next_probe</code>, a cautious step of at most 1.25× the largest chunk already proven, limited by what fits in the free VRAM now and by the clip length. The profile therefore grows from run to run instead of repeating the proven size.</li>
+            <li><strong>With a linear fit:</strong> <code>min(recommended, 2 × max_ok, hard cap of the free VRAM)</code>; the hard cap is what the estimator maths says fits in the free VRAM now (×0.85), without the provisional class ceiling, so a card that proved itself may pass the ceiling.</li>
+            <li><strong>With a known OOM:</strong> never above 0.85 × the smallest chunk that ran out of memory. Never below 16 frames.</li>
+            <li><strong>Single pass:</strong> when a session as long as the whole clip was already proven (<code>max_ok ≥ frames</code>) and it fits in the free VRAM now, the clip goes as one pass with every frame (<code>[SAM3] path=single-pass ... proven by profile: max_ok=N</code>).</li>
+            <li><strong>Explicit choices win:</strong> <code>--chunk-size</code>, <code>--chunked</code> and <code>--no-auto-chunk</code>. <code>--no-gpu-profile</code> or <code>VAILA_GPU_PROFILE=off</code> turn reading and writing off.</li>
+        </ul>
+        <p>The first line of a run shows where the numbers came from:</p>
+        <pre><code>[SAM3 GPU] &lt;name&gt; sm_89 | &lt;total&gt;/&lt;free&gt; GiB | class=24 | frames=N chunk=C | offload=off | per-frame=29.8 MiB | profile=learned max_ok=... next_probe=...</code></pre>
+        <p><code>profile=class-default</code> means nothing was learned yet on this machine; <code>profile=learned</code> means the recommendation uses what the machine proved.</p>
+
+        <p><strong>Measured sequence: five runs of the same clip (ONE machine, ONE video).</strong> RTX 4090, 400 frames, 1080p, same clip each time, new profile at the start:</p>
+        <table>
+            <tr><th>Run</th><th>What the planner did</th><th>VRAM peak</th><th>Time</th></tr>
+            <tr><td>1</td><td><code>class-default</code>, chunk = 217</td><td>10.76 GiB</td><td>145.5 s</td></tr>
+            <tr><td>2</td><td>same as run 1 (the profile learned <code>max_ok=217</code>)</td><td>same as run 1</td><td>same as run 1</td></tr>
+            <tr><td>3</td><td>chunk = 264 (via <code>next_probe</code>)</td><td>11.99 GiB</td><td>147.4 s</td></tr>
+            <tr><td>4</td><td>chunk = 400 (linear fit available; the whole clip in one chunk)</td><td>15.54 GiB</td><td>153.4 s</td></tr>
+            <tr><td>5</td><td><code>path=single-pass ... proven by profile: max_ok=400</code></td><td>15.54 GiB</td><td>152.6 s</td></tr>
+        </table>
+        <p>No run had an OOM. The profile fit converged to about 4.2 GiB fixed + 29.3 MiB per frame (the manual calibration had given about 29). Time per frame stayed at about 0.36–0.38 s in every run: <strong>a bigger chunk or a single pass does not speed anything up; it only removes chunk seams</strong> (both ended with 5 IDs and one spurious ID of a few frames). This is one machine and one video; it is not a guarantee for other videos or GPUs.</p>
+
+        <p><strong>Environment variables and flags</strong></p>
+        <table>
+            <tr><th>Name</th><th>Default</th><th>Effect</th></tr>
+            <tr><td><code>--chunked</code></td><td>off</td><td>Chunks from the start.</td></tr>
+            <tr><td><code>--no-auto-chunk</code></td><td>off</td><td>Never choose chunks automatically (old single pass).</td></tr>
+            <tr><td><code>--no-gpu-profile</code></td><td>off</td><td>Do not read or write the machine profile.</td></tr>
+            <tr><td><code>VAILA_GPU_PROFILE</code></td><td><code>~/.vaila/gpu_profile.json</code></td><td>Path of the profile file; <code>off</code>/<code>0</code>/<code>false</code> turns learning off.</td></tr>
+            <tr><td><code>SAM3_CALIBRATION</code></td><td>on</td><td>Writes <code>sam3_vram_calibration.json</code> next to the output (per-chunk peaks and OOMs); <code>0</code> turns it off. This file feeds the profile.</td></tr>
+            <tr><td><code>SAM3_OFFLOAD</code></td><td><code>0</code></td><td><code>1</code> keeps the video tensor and tracker state in host RAM; <code>auto</code> needs available RAM ≥ 3× the clip images + 16 GiB. <strong>Measured on the 4090: it saves only about 0.2–0.4 GiB and costs about 4 % of speed, so it is not worth turning on.</strong></td></tr>
+        </table>
+
+        <div class="warning-box">
+            <strong>Not measured:</strong> the YOLO and Sapiens2 batch sizes that <code>gpu_profile.recommend_batch</code> returns are only defaults per VRAM class, not measurements. The <code>.ps1</code> installer step and the macOS installer step that create the profile were written but <strong>not run</strong> (no PowerShell or Mac was available); SAM 3 itself needs NVIDIA CUDA and does not run on macOS.
         </div>
 
         <h3>Batch without VRAM blow-ups (recommended)</h3>
@@ -762,7 +848,8 @@ uv run vaila/sam_postprocess.py out_parent/processed_sam_…/video_stem --mode a
 
         <p>If you still hit CUDA OOM on some clips:</p>
         <ul>
-            <li>Lower the cap: <code>--max-frames 64</code> or <code>--max-frames 32</code></li>
+            <li>Prefer chunks over a lower cap (they keep temporal tracking): <code>--chunked --chunk-size 48</code> (or <code>32</code>)</li>
+            <li>Lower the cap only if you accept temporal subsampling: <code>--max-frames 64</code> or <code>--max-frames 32</code></li>
             <li>Or use frame-by-frame as a last resort (trades temporal tracking for memory safety):</li>
         </ul>
         <pre><code>uv run vaila/vaila_sam.py \
@@ -781,7 +868,7 @@ uv run vaila/sam_postprocess.py out_parent/processed_sam_…/video_stem --mode a
         <h3>Batch behaviour (CLI and GUI)</h3>
         <ul>
             <li>Between videos vailá <strong>drops the predictor</strong> and runs <code>gc.collect()</code> + <code>torch.cuda.empty_cache()</code> so video N+1 starts from a clean GPU state.</li>
-            <li>If a video still hits <strong>CUDA OOM</strong>, vailá <strong>auto-retries</strong> the same clip with <code>max_frames=64</code> and then <code>max_frames=32</code> before failing.</li>
+            <li>If a video hits <strong>CUDA OOM</strong> while propagating, the process exits and the coordinator re-runs the clip in <strong>chunks</strong> (no in-process retry; see <em>What happens on CUDA OOM</em>) before failing.</li>
             <li>A failed video keeps a small <code>FAILED_sam.txt</code> in its output folder describing the reason &mdash; empty/missing dirs are no longer silent.</li>
             <li>The GUI shows a <strong>progress window</strong> with per-video status, a scrollable log and a <strong>Cancel</strong> button.</li>
         </ul>
@@ -1152,6 +1239,7 @@ uv run pytest tests/test_vaila_sam.py -v -k sam3_smoke</code></pre>
         <!-- ============================================================ -->
         <h2>Version History</h2>
         <ul>
+            <li><strong>v0.4.19 (12 December 2026):</strong> SAM 3 VRAM plan recalibrated with a measurement on an RTX 4090 (about 29 MiB per frame, about 4.8 GiB fixed, about 0.35 s per frame); the planner goes straight to chunks for clips longer than the estimate (<code>path=chunked(auto)</code>); a CUDA OOM while propagating no longer retries in the same process and sets a chunk hint of 0.7 × the propagated frames; the resolution cascade and the 64 → 32 → … → 1 frame ladder were removed; new flags <code>--chunked</code>, <code>--no-auto-chunk</code>, <code>--no-gpu-profile</code> and variables <code>SAM3_OFFLOAD</code>, <code>SAM3_CALIBRATION</code>, <code>VAILA_GPU_PROFILE</code>; new per-machine profile module <a href="gpu_profile.html">gpu_profile</a> (<code>~/.vaila/gpu_profile.json</code>). Only the RTX 4090 was measured; other VRAM sizes are extrapolations.</li>
             <li><strong>v0.4.19 (19 November 2026):</strong> Fix: frames with no detection (a wide shot, a replay) now get a blank row in <code>sam_frames_meta.csv</code>. Before, the export skipped them and the coverage gate refused the run (<code>incomplete SAM frame coverage ... present=69, missing=29</code>), which stopped SAM3+DINOv3 / SAM3+Sapiens2 with <code>SAM3 stage failed with subprocess exit=3</code>.</li>
             <li><strong>v0.4.14 (05 November 2026):</strong> <code>sam3.1_multiplex.pt</code> is no longer auto-detected and is refused with an explanatory error: the pinned <code>sam3==0.1.3</code> (and PyPI 0.1.4) cannot build the SAM 3.1 multiplex model.</li>
             <li><strong>v0.0.4 (April 2026):</strong> <code>fifa dlt-export</code> / <code>vaila.fifa_to_dlt</code> — per-frame <code>.dlt2d</code> / <code>.dlt3d</code> for <code>rec2d.py</code> / <code>rec3d.py</code>; broadcast pipeline section; GUI <strong>FIFA cams&rarr;DLT</strong></li>
@@ -1209,8 +1297,8 @@ uv run pytest tests/test_vaila_sam.py -v -k sam3_smoke</code></pre>
         </ul>
 
         <div class="footer">
-            <p>Generated: July 05, 2026</p>
-            <p>Part of vailá - Multimodal Toolbox</p>
+            <p>Generated: December 12, 2026</p>
+            <p>Part of <i>vailá</i> - Multimodal Toolbox</p>
             <p><a href="https://github.com/vaila-multimodaltoolbox/vaila">GitHub Repository</a></p>
             <p>Contact: paulosantiago@usp.br</p>
         </div>

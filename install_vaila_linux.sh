@@ -22,7 +22,7 @@
 #                                                                                       #
 # Author: Prof. Dr. Paulo R. P. Santiago                                                #
 # Creation: September 17, 2024                                                          #
-# Updated: 10 December 2026
+# Updated: 12 December 2026
 # Version: 0.4.19
 # OS: Ubuntu, Kubuntu, Linux Mint, Pop_OS!, Zorin OS, etc. (Debian-based)               #
 #########################################################################################
@@ -738,6 +738,16 @@ if [[ "$USE_GPU" == true ]]; then
     fi
     uv run python -c "import torch; print('torch', torch.__version__, '- CUDA available:', torch.cuda.is_available())" \
         || echo "Warning: torch import still failing after CUDA wheel repair -- see errors above."
+fi
+
+# Detect this machine's GPU/VRAM/RAM and save its profile (~/.vaila/gpu_profile.json).
+# Read-only detection (nvidia-smi); runs no model and never fails the install.
+# Skip with VAILA_SKIP_GPU_PROFILE=1. Never a bare `uv run`: UV_NO_SYNC keeps the CUDA wheels.
+if [[ "${VAILA_SKIP_GPU_PROFILE:-0}" != "1" ]]; then
+    echo ""
+    echo "Detecting GPU and saving the machine profile (~/.vaila/gpu_profile.json)..."
+    (cd "$VAILA_HOME" && UV_NO_SYNC=1 uv run --no-sync python -m vaila.gpu_profile detect --write) \
+        || echo "GPU profile skipped; vailá will detect your GPU on first run"
 fi
 
 # Verify + repair the Sapiens2 editable install.

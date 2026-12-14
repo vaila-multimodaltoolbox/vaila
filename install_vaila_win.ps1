@@ -29,7 +29,7 @@
         - Can run without administrator privileges (some features may be skipped).
     Author: Prof. Dr. Paulo R. P. Santiago
     Creation: 17 December 2024
-    Updated: 10 December 2026
+    Updated: 12 December 2026
     Version: 0.4.19
     OS: Windows 11
     Reference: https://docs.astral.sh/uv/
@@ -980,6 +980,26 @@ Try {
         & uv run python -c "import torch; print('torch', torch.__version__, '- CUDA available:', torch.cuda.is_available())"
         If ($LASTEXITCODE -ne 0) {
             Write-Warning "torch import still failing after CUDA wheel repair -- see errors above."
+        }
+    }
+
+    # Detect this machine's GPU/VRAM/RAM and save its profile (~/.vaila/gpu_profile.json).
+    # Read-only detection; runs no model and never fails the install.
+    # Skip with $env:VAILA_SKIP_GPU_PROFILE = "1". Never a bare `uv run` (UV_NO_SYNC keeps the CUDA wheels).
+    if ($env:VAILA_SKIP_GPU_PROFILE -ne "1") {
+        Write-Host ""
+        Write-Host "Detecting GPU and saving the machine profile (~/.vaila/gpu_profile.json)..." -ForegroundColor Yellow
+        $prevEAP = $ErrorActionPreference
+        $ErrorActionPreference = "Continue"
+        try {
+            & uv run --no-sync python -m vaila.gpu_profile detect --write
+            if ($LASTEXITCODE -ne 0) {
+                Write-Host "GPU profile skipped; vaila will detect your GPU on first run" -ForegroundColor Yellow
+            }
+        } catch {
+            Write-Host "GPU profile skipped; vaila will detect your GPU on first run" -ForegroundColor Yellow
+        } finally {
+            $ErrorActionPreference = $prevEAP
         }
     }
 
