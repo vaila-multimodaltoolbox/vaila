@@ -2,7 +2,7 @@
 
 **App version (GUI/CLI banner):** 0.4.19 (see `vaila.py`). **Package version:** 0.4.19 (`[project].version` in `pyproject.toml`). **Python:** 3.12.x (pinned in-repo for `uv`).
 
-**Last updated:** 2026-12-12
+**Last updated:** 2026-12-14
 
 <p align="center">
   <img src="docs/images/vaila.png" alt="vailá Logo" width="300"/>
@@ -598,7 +598,7 @@ _vailá_ uses **[uv](https://github.com/astral-sh/uv)**, an extremely fast Pytho
 - **Reliability:** Uses a strictly locked dependency file (`uv.lock`) ensuring that what runs on our machine runs on yours.
 - **Modern:** Built with Rust, following Python packaging standards (`pyproject.toml`).
 - **Dynamic Hardware Optimization:** Automatically detects hardware (NVIDIA GPU, Apple Silicon) and installs the matching PyTorch build — from the **same** `pyproject.toml` / `uv.lock` on every machine.
-- **Cross-Platform:** **Windows** / **Linux** (CUDA 13.0 + TensorRT when driver ≥ 580; legacy CUDA 12.9 via group `cuda129` for older drivers), and **macOS** (Metal/MPS for the general PyTorch stack). **Exception:** [SAM 3 video](vaila/help/vaila_sam.md) (`vaila_sam.py`) requires **NVIDIA CUDA** at runtime — it does not use MPS and has no CPU-only path.
+- **Cross-Platform:** **Windows** / **Linux** (CUDA 13.0 + TensorRT when driver ≥ 580; legacy CUDA 12.9 via group `cuda129` for older drivers), and **macOS** (Metal/MPS for the general PyTorch stack). **Exception:** [SAM 3 video](vaila/help/vaila_sam.md) (`vaila_sam.py`), Sapiens2 and SAM 3D Body require **NVIDIA CUDA** at runtime — they do not use MPS and have no CPU-only path (see [GPU support at a glance](#gpu-support-at-a-glance)).
 
 #### 🎯 Smart Configuration System
 
@@ -618,7 +618,7 @@ _vailá_ ships **one portable `pyproject.toml` and one `uv.lock` for every compu
 > --group cuda` is unaffected; the installers and `bin/setup_*` scripts already export
 > `UV_NO_SYNC=1` after their sync.
 
-The installers also detect your GPU and save a per-machine profile (`~/.vaila/gpu_profile.json`: GPU, VRAM, driver, torch, and the SAM 3 chunk sizes the machine proved it can run; no host name, user name or paths). *vailá* uses it to pick the SAM 3 chunk size and keeps learning from each run. Skip the step with `VAILA_SKIP_GPU_PROFILE=1` before installing, turn it off at run time with `VAILA_GPU_PROFILE=off` or `--no-gpu-profile`, and see [`vaila/help/gpu_profile.md`](vaila/help/gpu_profile.md). Only the RTX 4090 was measured; defaults for other VRAM sizes are extrapolated until the machine learns, and the PowerShell and macOS installer steps have not been run.
+The installers and the **GPU Test** button also detect your GPU and save a per-machine profile (`~/.vaila/gpu_profile.json`: GPU, VRAM, driver, torch, and the SAM 3 chunk sizes the machine proved it can run; no host name, user name or paths). *vailá* uses it to pick the SAM 3 chunk size and keeps learning from each run. Skip the step with `VAILA_SKIP_GPU_PROFILE=1` before installing, turn it off at run time with `VAILA_GPU_PROFILE=off` or `--no-gpu-profile`, and see [`vaila/help/gpu_profile.md`](vaila/help/gpu_profile.md). Only the RTX 4090 has been measured so far; other GPUs start from conservative defaults for their VRAM class and learn from each run. The PowerShell and macOS installer steps have not been run.
 
 `[dependency-groups]` declares `cpu`, `cuda` and `cuda129`, and `[tool.uv] conflicts` marks them mutually exclusive, so `uv.lock` stores **all** resolutions at once. A CUDA workstation and a CPU laptop therefore commit **byte-identical** `pyproject.toml` / `uv.lock` — `git pull`, `git commit` and `git push` never need a `git restore` first.
 
@@ -641,10 +641,10 @@ Flags: `--target=auto|cpu|cuda|cuda129`, `--full`, `--extras=a,b,c`, `--non-inte
    - **Windows/Linux**: Checks for NVIDIA GPU via `nvidia-smi` command
    - **macOS**: Detects architecture via `uname -m` (Apple Silicon `arm64` vs Intel `x86_64`)
 2. **User Prompt**: If GPU/accelerator is detected, it asks if you want GPU support:
-   - Windows: "NVIDIA GPU detected. Install with GPU support (CUDA 12.1)? [Y/n]"
-   - Linux: "NVIDIA GPU detected. Install with GPU support (CUDA 12.9)? [Y/n]"
+   - Windows: "NVIDIA GPU detected. Install with GPU support (CUDA 13.0, NVIDIA driver 580 or newer)? [Y/n]"
+   - Linux: "NVIDIA GPU detected. Install with GPU support (CUDA 13.0, NVIDIA driver 580 or newer)? [Y/n]"
    - macOS: "Apple Silicon detected. Use Metal/MPS acceleration? [Y/n]"
-3. **Backend Selection**: Based on your choice, it picks the PyTorch dependency group — `cuda` (NVIDIA, CUDA 12.9 + TensorRT) or `cpu` (CPU wheels; on macOS the PyPI wheel, which is the Metal/MPS build). **No file is copied or modified.**
+3. **Backend Selection**: Based on your choice, it picks the PyTorch dependency group — `cuda` (NVIDIA, CUDA 13.0 + TensorRT; with a driver older than 580 pick `cuda129` by hand, e.g. `bin/setup_pyproject.sh --target=cuda129`) or `cpu` (CPU wheels; on macOS the PyPI wheel, which is the Metal/MPS build). **No file is copied or modified.**
 4. **Environment Creation**: `uv` creates the `.venv` (`uv python pin` + `uv venv`)
 5. **Dependency Installation**: Runs `uv sync` (or `uv sync --no-group cpu --group cuda` for NVIDIA), using the committed `uv.lock` — no relock needed, because that lock already contains every hardware variant
 6. **Automatic Fallback**: If the CUDA install fails, you can install the CPU stack with a plain `uv sync`
@@ -718,9 +718,9 @@ Open **PowerShell** inside the `vaila` folder and run:
 The script will:
 
 1.  Detect if you have an **NVIDIA GPU**.
-2.  Ask if you want to install with GPU support (optimizes for CUDA 12.1).
+2.  Ask if you want to install with GPU support (optimizes for CUDA 13.0, NVIDIA driver 580 or newer).
 3.  Automatically select the PyTorch dependency group (no file is modified):
-    - **GPU detected + user chooses GPU**: `cuda` group (CUDA 12.9 wheels, TensorRT)
+    - **GPU detected + user chooses GPU**: `cuda` group (CUDA 13.0 wheels, TensorRT)
     - **No GPU or user chooses CPU**: `cpu` group (CPU-only wheels)
 4.  Install **uv** and all dependencies with the selected configuration.
 
@@ -848,9 +848,9 @@ Without a clone, fetch and run it directly — `curl` or `wget`, same command sh
 The script will:
 
 1. Detect if you have an **NVIDIA GPU**.
-2. Ask if you want to install with GPU support (optimizes for CUDA 12.9).
+2. Ask if you want to install with GPU support (optimizes for CUDA 13.0, NVIDIA driver 580 or newer).
 3. Automatically select the PyTorch dependency group (no file is modified):
-   - **GPU detected + user chooses GPU**: `cuda` group (CUDA 12.9 wheels, TensorRT)
+   - **GPU detected + user chooses GPU**: `cuda` group (CUDA 13.0 wheels, TensorRT)
    - **No GPU or user chooses CPU**: `cpu` group (CPU-only wheels)
 4. Install **uv** and all dependencies with the selected configuration.
 
@@ -900,7 +900,7 @@ uv venv --python 3.12.16
 
 # Install dependencies (committed uv.lock already covers CPU, CUDA and macOS)
 uv sync
-# Or, on an NVIDIA GPU (CUDA 12.9 + TensorRT):
+# Or, on an NVIDIA GPU (CUDA 13.0 + TensorRT, driver 580 or newer; use --group cuda129 with older drivers):
 # uv sync --no-group cpu --group cuda
 
 # Run vailá
@@ -1071,6 +1071,23 @@ The test suite covers:
 
 ---
 
+### GPU support at a glance
+
+| GPU | VRAM | Status | SAM 3 video (CUDA) | YOLO / MediaPipe |
+|---|---|---|---|---|
+| RTX 4090 | 24 GiB | **Measured** (2026-12-12, 400-frame 1080p clip) | chunk 217 frames, peak 10.76 GiB, about 0.36 s/frame | CUDA + TensorRT |
+| RTX 3090 | 24 GiB | Supported, **not yet measured** | predicted like the 4090 (chunk about 217, peak about 10.9 GiB); expected to be slower | CUDA + TensorRT |
+| RTX 5090 | 32 GiB | Supported, **not yet measured** | predicted chunk about 340 frames, peak about 14.4 GiB; needs driver 580+ and the `cuda` group (sm_120) | CUDA + TensorRT |
+| RTX 5050 laptop | 8 GiB | **To be validated** | predicted chunks of about 20 frames (floor 16), peak about 5.4 GiB with ~7 GiB free; slower, and close to the limit if the desktop uses more VRAM | CUDA + TensorRT (profile HIGH) |
+| Apple Silicon (macOS) | unified | Supported without CUDA | **does not run** (needs CUDA) | YOLO on Metal/MPS; MediaPipe on CPU |
+| AMD / Intel GPU | any | CPU only | **does not run** | CPU (AMD ROCm only if you install the ROCm PyTorch yourself) |
+
+Apple Silicon, AMD and Intel run the YOLO and MediaPipe tools; SAM 3, Sapiens2 and SAM 3D Body need NVIDIA CUDA.
+
+Predicted values are estimates until measured. The machine profile (`~/.vaila/gpu_profile.json`) learns from each run. The full matrix is in [`vaila/help/gpu_guide.md`](vaila/help/gpu_guide.md).
+
+---
+
 ## ⚡ GPU Support & Optimization
 
 _vailá_ provides comprehensive GPU support across all platforms with automatic hardware detection and optimized dependency installation.
@@ -1082,7 +1099,7 @@ During installation, the scripts automatically:
 - **Detect NVIDIA GPUs** (Windows/Linux) or **Apple Silicon** (macOS)
 - **Prompt you** to choose GPU or CPU-only installation
 - **Select the PyTorch dependency group**:
-  - Windows / Linux + NVIDIA: `cuda` (CUDA 12.9 + TensorRT)
+  - Windows / Linux + NVIDIA: `cuda` (CUDA 13.0 + TensorRT; older drivers: `--target=cuda129` in `bin/setup_pyproject`)
   - macOS: `cpu` (the PyPI wheel provides Metal/MPS)
   - Fallback: `cpu` (CPU-only, always available)
 

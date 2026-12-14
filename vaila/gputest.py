@@ -7,7 +7,7 @@ Author: Paulo Roberto Pereira Santiago
 Email: paulosantiago@usp.br
 GitHub: https://github.com/vaila-multimodaltoolbox/vaila
 Creation Date: 07 October 2024
-Update Date: 06 December 2026
+Update Date: 14 December 2026
 Version: 0.4.19
 
 Description:
@@ -23,6 +23,9 @@ model assets specifically for:
 
 Provides:
   - Rich formatted terminal tables and status summaries
+  - Saves this machine's hardware profile (~/.vaila/gpu_profile.json: GPU, VRAM, driver,
+    torch), the same file the installers write and the SAM 3 runs learn from. Turn it off
+    with --no-save-profile or VAILA_GPU_PROFILE=off
   - Exact copy-pasteable CLI remediation commands for any errors/warnings
   - Interactive Tkinter GUI diagnostics window accessible from vaila.py footer
 
@@ -33,6 +36,9 @@ uv run --no-sync python vaila/gputest.py
 
 # Run with GUI window:
 uv run --no-sync python vaila/gputest.py --gui
+
+# Do not write the machine profile (~/.vaila/gpu_profile.json):
+uv run --no-sync python vaila/gputest.py --no-save-profile
 
 License:
 --------
@@ -703,8 +709,34 @@ def check_sam3dinov3() -> DiagnosticResult:
     )
 
 
-def run_gpu_diagnostics(verbose: bool = True) -> list[DiagnosticResult]:
-    """Run all GPU, PyTorch, CUDA, and AI model diagnostic checks."""
+def save_machine_profile() -> str | None:
+    """Store this machine's hardware in the per-machine profile (``~/.vaila/gpu_profile.json``).
+
+    The same step the installers run (``python -m vaila.gpu_profile detect --write``). It only
+    detects the hardware (``nvidia-smi``, no CUDA context) and never raises: a diagnostic run
+    must not fail because the profile could not be written. Returns the profile path, or
+    ``None`` when learning is turned off (``VAILA_GPU_PROFILE=off``) or the write failed.
+    """
+    try:
+        try:
+            from . import gpu_profile as gp
+        except ImportError:  # standalone execution
+            import gpu_profile as gp  # ty: ignore[unresolved-import]
+
+        if gp.profile_disabled():
+            return None
+        gp.record_detection()
+        return str(gp.default_profile_path())
+    except Exception:
+        return None
+
+
+def run_gpu_diagnostics(verbose: bool = True, save_profile: bool = True) -> list[DiagnosticResult]:
+    """Run all GPU, PyTorch, CUDA, and AI model diagnostic checks.
+
+    With ``save_profile`` (default) the machine's hardware is also stored in the per-machine
+    profile, so the GPU Test button and the installers keep the same file up to date.
+    """
     if verbose:
         console.print(
             Panel.fit(
@@ -738,6 +770,16 @@ def run_gpu_diagnostics(verbose: bool = True) -> list[DiagnosticResult]:
 
     if verbose:
         print_diagnostics_report(results)
+
+    if save_profile:
+        profile_path = save_machine_profile()
+        if verbose:
+            if profile_path:
+                console.print(f"[dim]Machine profile saved: {profile_path}[/dim]")
+            else:
+                console.print(
+                    "[dim]Machine profile not saved (VAILA_GPU_PROFILE=off or write failed).[/dim]"
+                )
 
     return results
 
@@ -1036,9 +1078,14 @@ def main() -> None:
         action="store_true",
         help="Suppress terminal printing and return results silently",
     )
+    parser.add_argument(
+        "--no-save-profile",
+        action="store_true",
+        help="Do not store this machine's hardware in ~/.vaila/gpu_profile.json",
+    )
     args = parser.parse_args()
 
-    results = run_gpu_diagnostics(verbose=not args.quiet)
+    results = run_gpu_diagnostics(verbose=not args.quiet, save_profile=not args.no_save_profile)
 
     if args.gui:
         show_gpu_diagnostics_dialog(results=results)

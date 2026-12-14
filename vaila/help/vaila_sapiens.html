@@ -30,7 +30,7 @@
     <h1>Sapiens2 Pose (<code>vaila_sapiens.py</code>)</h1>
 
     <div class="module-info">
-        <p><strong>Version:</strong> 0.4.5 &nbsp;|&nbsp; <strong>Updated:</strong> 2026-09-24</p>
+        <p><strong>Version:</strong> 0.4.19 &nbsp;|&nbsp; <strong>Updated:</strong> 2026-12-14</p>
         <p><strong>GUI:</strong> Frame B → <strong>Markerless 2D</strong> → <strong>Sapiens2 Pose</strong></p>
         <p><strong>Category:</strong> Markerless 2D / Meta (Facebook)</p>
     </div>
@@ -60,9 +60,10 @@ bash bin/setup_sapiens2.sh</code></pre>
     <table>
         <tr><th>Model</th><th>Notes</th></tr>
         <tr><td><code>0.4b</code> / <code>0.8b</code></td><td>Faster, less VRAM</td></tr>
-        <tr><td><code>1b</code></td><td><strong>Default</strong> — fits RTX 4090 24 GiB</td></tr>
+        <tr><td><code>1b</code></td><td><strong>Default</strong> — fits the 24 GiB class (RTX 3090 / 4090)</td></tr>
         <tr><td><code>5b</code></td><td>Max quality; heavy VRAM on multi-person 1080p</td></tr>
     </table>
+    <p>Measured on the RTX 4090 only; the RTX 5090 (32 GiB) has more headroom; see the <a href="gpu_guide.html#gpu-support-matrix">GPU support matrix</a>.</p>
     <pre><code># Default 1B
 uv run vaila/vaila_sapiens.py --download-weights --model 1b
 

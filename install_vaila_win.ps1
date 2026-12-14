@@ -29,7 +29,7 @@
         - Can run without administrator privileges (some features may be skipped).
     Author: Prof. Dr. Paulo R. P. Santiago
     Creation: 17 December 2024
-    Updated: 12 December 2026
+    Updated: 14 December 2026
     Version: 0.4.19
     OS: Windows 11
     Reference: https://docs.astral.sh/uv/
@@ -777,7 +777,7 @@ if ($Full) {
     }
 } else {
     Write-Host "[1] Full Multimodal AI Workstation (Recommended for NVIDIA GPU)" -ForegroundColor Cyan
-    Write-Host "    - PyTorch with CUDA 12.1 GPU acceleration"
+    Write-Host "    - PyTorch with CUDA 13.0 GPU acceleration (NVIDIA driver 580 or newer)"
     Write-Host "    - SAM 3 (Meta video segmentation & tracking)"
     Write-Host "    - Sapiens2 Pose (Meta 308-keypoint markerless pose)"
     Write-Host "    - SAM 3D Body / DINOv3 (markerless 3D mesh & joints)"
@@ -821,7 +821,7 @@ switch ($profileChoice) {
     default {
         Write-Host "Custom selection mode." -ForegroundColor Yellow
         if ($hasNvidiaGPU) {
-            $gpuChoice = Read-Host "NVIDIA GPU detected. Install with GPU support (CUDA 12.1)? [Y/n]"
+            $gpuChoice = Read-Host "NVIDIA GPU detected. Install with GPU support (CUDA 13.0, NVIDIA driver 580 or newer)? [Y/n]"
             $useGPU = ($gpuChoice -ne "n" -and $gpuChoice -ne "N")
         } else {
             Write-Host "No NVIDIA GPU detected. Using CPU-only configuration." -ForegroundColor Yellow
@@ -846,7 +846,7 @@ switch ($profileChoice) {
 $torchGroupArgs = @()
 If ($useGPU) {
     $torchGroupArgs = @("--no-group", "cpu", "--group", "cuda")
-    Write-Host "Using CUDA 12.9 wheels (uv group: cuda)." -ForegroundColor Green
+    Write-Host "Using CUDA 13.0 wheels (uv group: cuda)." -ForegroundColor Green
 } Else {
     Write-Host "Using CPU-only wheels (uv group: cpu)." -ForegroundColor Green
 }

@@ -1,9 +1,32 @@
 # Dynamic Hardware Optimization & GPU Diagnostic Guide
 
 Version: 0.4.19  
-Updated: 06 December 2026
+Updated: 14 December 2026
 
 *vailá* is designed to adapt intelligently to the hardware it runs on. Whether you are using a high-end workstation with an RTX 4090 or a sleek laptop with limited graphic memory, the toolbox automatically configures itself for the best possible performance.
+
+---
+
+## GPU support matrix
+
+Which GPU runs what, and how far each one has been validated. Only the RTX 4090 row is measured; every other value is a prediction and is labelled as such.
+
+| GPU | VRAM | Status | SAM 3 video / 3D (CUDA) | YOLO / MediaPipe |
+| :--- | :--- | :--- | :--- | :--- |
+| RTX 4090 | 24 GiB | **Measured** (2026-12-12, 400-frame 1080p clip, about 4 people) | chunk 217 frames, peak 10.76 GiB, about 0.36 s/frame | CUDA + TensorRT |
+| RTX 3090 | 24 GiB | Supported, **not yet measured** | predicted like the 4090 (chunk about 217, peak about 10.9 GiB); expected to be slower | CUDA + TensorRT |
+| RTX 5090 | 32 GiB | Supported, **not yet measured** | predicted chunk about 340 frames, peak about 14.4 GiB; needs driver 580+ and the `cuda` group (CUDA 13.0, sm_120) | CUDA + TensorRT |
+| RTX 5050 laptop | 8 GiB | **To be validated** | predicted chunks of about 20 frames (floor 16), peak about 5.4 GiB with ~7 GiB free; slower, and close to the limit if the desktop uses more VRAM | CUDA + TensorRT (profile HIGH) |
+| Apple Silicon (macOS) | unified | Supported without CUDA | **does not run** (SAM 3, Sapiens2 and SAM 3D Body need CUDA) | YOLO on Metal/MPS; MediaPipe on CPU |
+| AMD / Intel GPU | any | CPU only | **does not run** | CPU (AMD ROCm only if you install the ROCm PyTorch yourself; *vailá* does not ship a ROCm group) |
+
+Notes:
+
+- **Predicted values** come from the SAM 3 VRAM estimator (per frame about 5.8 MiB of images + about 24 MiB of tracker state; fixed part about 4.8 GiB). They are replaced by what the machine proves: the first line of a SAM 3 run shows `[SAM3 GPU]` and `path=...`, and `[SAM3 profile] learned:` appears after runs. The per-machine profile lives in `~/.vaila/gpu_profile.json` (see [gpu_profile.md](gpu_profile.md)).
+- **RTX 50xx (sm_120)** needs the CUDA 13.0 wheels: driver 580+ and `uv sync --no-group cpu --group cuda`. With an older driver use `--group cuda129`, where torchvision has no sm_120 kernels and YOLO NMS fails.
+- **TensorRT engines are NVIDIA only.** The first export takes a few minutes (2 to 10, depending on the hardware) and is cached. `HardwareManager` picks a TensorRT profile by VRAM: ULTRA > 20 GiB (workspace 8 GiB, FP16), HIGH 7-20 GiB (2 GiB, FP16), LITE < 7 GiB or CPU (512 MiB, FP32); see [How Hardware Profiles Work](#how-hardware-profiles-work).
+- **Sapiens2 1B** is documented for 24 GiB. Smaller checkpoints (`--model 0.4b` / `0.8b`) exist for less VRAM and have not been measured on 8 GiB.
+- **Laptops with hybrid graphics:** make sure the NVIDIA GPU is the one PyTorch sees (`nvidia-smi`, **GPU Test** button).
 
 ---
 
@@ -22,6 +45,8 @@ vailá includes a built-in diagnostic test suite to verify whether PyTorch, CUDA
    ```bash
    uv run --no-sync python vaila/gputest.py --gui
    ```
+
+**Machine profile.** Every GPU Test run (button or CLI) also stores this machine's hardware (GPU, VRAM, driver, torch) in `~/.vaila/gpu_profile.json`, the same file the installers write and the SAM 3 runs learn from (see [gpu_profile](gpu_profile.md)). It only reads `nvidia-smi`, never touches what SAM 3 already learned, and prints `Machine profile saved: <path>`. To skip it, use `--no-save-profile` or `VAILA_GPU_PROFILE=off`.
 
 ### Tested Scripts & AI Models
 
@@ -67,7 +92,7 @@ The diagnostic suite validates the entire AI and GPU stack across 5 target areas
 
 If the diagnostic report indicates errors or missing dependencies, apply the relevant command below:
 
-### 1. Switch Hardware Template (Linux / Windows CUDA)
+### 1. Choose the PyTorch Backend (Linux / Windows CUDA)
 
 PyTorch CUDA wheels are selected by **uv dependency group** (one portable
 `pyproject.toml` / `uv.lock`):
@@ -159,7 +184,7 @@ Based on this scan, it assigns one of three performance profiles:
 
 | Profile | Hardware | Description | Optimization Settings |
 | :--- | :--- | :--- | :--- |
-| **ULTRA** | > 20GB VRAM | High-end cards (RTX 4090, RTX 3090, RTX 6000) | **FP16** Precision, **8GB** Workspace. Maximum speed. |
+| **ULTRA** | > 20GB VRAM | High-end cards (RTX 5090, RTX 4090, RTX 3090, RTX 6000) | **FP16** Precision, **8GB** Workspace. Maximum speed. |
 | **HIGH** | 7GB - 20GB | Mid-range & Laptops (RTX 5050, 4070, 3060) | **FP16** Precision, **2GB** Workspace. Balanced performance. |
 | **LITE** | < 7GB or CPU | Entry-level GPUs or CPU-only systems | **FP32** (CPU) or minimal GPU usage. Compatibility mode. |
 
@@ -204,7 +229,7 @@ If you dual-boot the same machine, *vailá* will detect the OS change and genera
 If your report shows `Mode: LITE` or `CUDA Available: False` but you have an NVIDIA GPU:
 1.  Run the **GPU Test** button in the `vaila.py` footer or run `uv run --no-sync python vaila/gputest.py`.
 2.  Ensure you have the latest **NVIDIA Drivers** installed (`nvidia-smi`).
-3.  Ensure you activated the CUDA template (`bash bin/setup_pyproject.sh --target=cuda --extras=sam,fifa,sapiens --yes`).
+3.  Ensure the CUDA dependency group is installed (`bash bin/setup_pyproject.sh --target=cuda --extras=sam,fifa,sapiens --yes`).
 
 ### "torchvision has no CUDA kernels" / YOLO NMS fails on RTX 50xx
 If **GPU Test** reports a torchvision CUDA NMS failure (or Ultralytics NMS raises

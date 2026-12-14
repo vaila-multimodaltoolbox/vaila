@@ -6,8 +6,8 @@
 # HardwareManager.py
 # Manages hardware detection (GPU/CPU/RAM) and auto-optimizes models for the current system.
 #
-# Update Date: 29 June 2026
-# Version: 0.3.67
+# Update Date: 14 December 2026
+# Version: 0.4.19
 """
 
 import logging
@@ -124,11 +124,11 @@ class HardwareManager:
         """Categorizes hardware into performance profiles."""
         vram = self.gpu_info["total_vram_gb"]
         if vram > 20:
-            return "ULTRA"  # RTX 4090 / 5050 (High VRAM)
+            return "ULTRA"  # ULTRA: > 20 GiB (RTX 3090 / 4090 / 5090)
         elif 7 <= vram <= 20:
-            return "HIGH"  # Alienware / Mid-range desktops (8GB-16GB)
+            return "HIGH"  # HIGH: 7-20 GiB (8-16 GiB cards, e.g. RTX 5050 laptop)
         else:
-            return "LITE"  # Laptops or CPU execution
+            return "LITE"  # LITE: < 7 GiB, or CPU only
 
     def get_trt_config(self):
         """Returns TensorRT configuration based on hardware profile."""

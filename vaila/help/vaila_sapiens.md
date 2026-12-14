@@ -4,8 +4,8 @@
 
 - **Category:** Markerless 2D / Meta (Facebook)
 - **File:** `vaila/vaila_sapiens.py`
-- **Version:** 0.4.5
-- **Updated:** 2026-09-24
+- **Version:** 0.4.19
+- **Updated:** 2026-12-14
 - **GUI Interface:** Yes
 - **CLI Interface:** Yes
 
@@ -40,7 +40,7 @@ This clones `.local/third_party/sapiens2/` (gitignored) and downloads:
 - `vaila/models/sapiens2/pose/sapiens2_1b_pose.safetensors`
 - `vaila/models/sapiens2/detector/detr-resnet-101-dc5/`
 
-## Default model (RTX 4090 24 GiB)
+## Default model (24 GiB class: RTX 3090 / 4090)
 
 | Model | VRAM (typical) | Notes |
 |-------|----------------|-------|
@@ -48,6 +48,8 @@ This clones `.local/third_party/sapiens2/` (gitignored) and downloads:
 | `0.8b` | Moderate | Good speed/quality |
 | **`1b`** | **Default** | Official demo size; fits 24 GiB with single-pass inference |
 | `5b` | Heavy (~24 GiB checkpoint) | Max quality; often OOM on 1080p multi-person without `--stride 2+` |
+
+Measured on the RTX 4090 only; the RTX 5090 (32 GiB) has more headroom; see the [GPU support matrix](gpu_guide.md#gpu-support-matrix).
 
 **VRAM tips (RTX 4090):** flip-test is **off by default** (upstream config enables it but doubles VRAM).
 Use `--flip-test` only when you need max accuracy and have headroom. Pass a **single `.mp4`**

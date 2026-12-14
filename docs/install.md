@@ -60,7 +60,7 @@ bash install_vaila_linux.sh
 3. Pins Python `3.12.16` (`uv python pin 3.12.16`).
 4. Detects an NVIDIA GPU and prompts for optional extras (`sam`, `sapiens`, `fifa`).
 5. Picks the PyTorch dependency group: `--no-group cpu --group cuda` for NVIDIA
-   CUDA 12.8 + TensorRT, otherwise the default `cpu` group. No file is copied.
+   CUDA 13.0 (NVIDIA driver 580 or newer) + TensorRT, otherwise the default `cpu` group. No file is copied.
 6. Runs `uv sync --frozen ...` against the committed universal `uv.lock`, then
    verifies CUDA wheels and the Sapiens2 editable install if those extras were
    selected.
@@ -80,7 +80,7 @@ The Windows equivalent is `pwsh bin/setup_pyproject.ps1 -Target cuda -Full -Upgr
 
 ### GPU vs CPU-only
 
-NVIDIA CUDA 12.8 + TensorRT is used automatically when a compatible GPU is
+NVIDIA CUDA 13.0 (NVIDIA driver 580 or newer) + TensorRT is used automatically when a compatible GPU is
 detected (`uv sync --no-group cpu --group cuda`); otherwise the default `cpu`
 group is used (`uv sync`). See root README's
 [Cross-Platform support note](../README.md#-engine-powered-by-uv) for the full
@@ -122,7 +122,7 @@ powershell -ExecutionPolicy Bypass -File .\install_vaila_win.ps1
 3. Pins Python `3.12.16`.
 4. Detects an NVIDIA GPU and prompts for optional extras (`sam`, `sapiens`, `fifa`).
 5. Picks the PyTorch dependency group: `--no-group cpu --group cuda` for NVIDIA
-   CUDA 12.8 + TensorRT, otherwise the default `cpu` group. No file is copied.
+   CUDA 13.0 (NVIDIA driver 580 or newer) + TensorRT, otherwise the default `cpu` group. No file is copied.
 6. Runs `uv sync --frozen ...` against the committed universal `uv.lock`, then detects
    the GPU and saves the machine profile (`~/.vaila/gpu_profile.json`, see
    [gpu_profile](../vaila/help/gpu_profile.md); skip with `$env:VAILA_SKIP_GPU_PROFILE = "1"`;
@@ -132,7 +132,7 @@ powershell -ExecutionPolicy Bypass -File .\install_vaila_win.ps1
 
 ### GPU vs CPU-only
 
-NVIDIA CUDA 12.1 + TensorRT is used automatically when a compatible GPU is
+NVIDIA CUDA 13.0 (NVIDIA driver 580 or newer) + TensorRT is used automatically when a compatible GPU is
 detected; otherwise CPU-only. See root README's Windows section for the
 Local/Portable vs profile-install path choice.
 

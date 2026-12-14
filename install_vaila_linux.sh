@@ -22,7 +22,7 @@
 #                                                                                       #
 # Author: Prof. Dr. Paulo R. P. Santiago                                                #
 # Creation: September 17, 2024                                                          #
-# Updated: 12 December 2026
+# Updated: 14 December 2026
 # Version: 0.4.19
 # OS: Ubuntu, Kubuntu, Linux Mint, Pop_OS!, Zorin OS, etc. (Debian-based)               #
 #########################################################################################
@@ -499,7 +499,7 @@ else
     echo ""
     echo "Select Installation Profile:"
     if [[ "$HAS_NVIDIA_GPU" == true ]]; then
-        echo "  [1] Full Multimodal AI Workstation (CUDA 12.9 + SAM 3 + Sapiens2 + SAM 3D Body + HuggingFace) [RECOMMENDED]"
+        echo "  [1] Full Multimodal AI Workstation (CUDA 13.0 + SAM 3 + Sapiens2 + SAM 3D Body + HuggingFace) [RECOMMENDED]"
         echo "  [2] Standard Biomechanics & Motion Analysis (CUDA GPU + YOLO + IMU + MoCap + Force Plates)"
         echo "  [3] Custom / Interactive Component Selection"
         printf "Choose an option [1-3] (default: 1): "
@@ -559,7 +559,7 @@ case "$PROFILE_CHOICE" in
     custom)
         echo ">> Profile: Custom Component Selection"
         if [[ "$HAS_NVIDIA_GPU" == true ]]; then
-            echo "NVIDIA GPU detected. Install with GPU support (CUDA 12.9)? [Y/n]"
+            echo "NVIDIA GPU detected. Install with GPU support (CUDA 13.0, NVIDIA driver 580 or newer)? [Y/n]"
             read -r gpu_choice
             if [[ "$gpu_choice" != "n" && "$gpu_choice" != "N" ]]; then
                 USE_GPU=true
@@ -586,7 +586,7 @@ esac
 GROUP_ARGS=()
 if [[ "$USE_GPU" == true ]]; then
     GROUP_ARGS=(--no-group cpu --group cuda)
-    echo "Using CUDA 12.9 wheels (uv group: cuda)."
+    echo "Using CUDA 13.0 wheels (uv group: cuda)."
 else
     echo "Using CPU-only wheels (uv group: cpu)."
 fi
