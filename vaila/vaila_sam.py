@@ -5,7 +5,7 @@ Authors: Paulo Santiago, Sergio Barroso, Felipe Dias, Lennin Abrão
 Email: paulosantiago@usp.br
 GitHub: https://github.com/vaila-multimodaltoolbox/vaila
 Creation Date: 16 April 2026
-Update Date: 12 December 2026
+Update Date: 14 December 2026
 Version: 0.4.19
 
 Description:
@@ -585,6 +585,11 @@ class _Sam3NeedsChunkedFallback(RuntimeError):  # noqa: N818
 # Fraction of the frames already propagated when the OOM hit that is still considered safe.
 _SAM3_OOM_CHUNK_HINT_FRACTION = 0.7
 _SAM3_MIN_CHUNK_FRAMES = 16
+# Cards of the 8 GB class (report 7.6-8.0 GiB): a 16-frame chunk peaks at ~7 GiB there and can
+# still run out of memory, so the *retry* ladder may keep halving down to this floor (16 -> 8 -> 4).
+# Only the retry ladder uses it; the first attempt keeps ``_SAM3_MIN_CHUNK_FRAMES``.
+_SAM3_SMALL_VRAM_GIB = 8.5
+_SAM3_MIN_CHUNK_FRAMES_SMALL_VRAM = 4
 _SAM3_CHUNK_HINT_FILE = "_sam3_chunk_hint.json"
 
 
@@ -3298,8 +3303,9 @@ def _process_video_chunked(
     # Never merge a partial result. Retry the complete video with smaller
     # temporal chunks so dense scenes can still finish with full coverage.
     if failed_chunks:
-        if int(chunk_size) > 16:
-            next_chunk_size = max(16, int(chunk_size) // 2)
+        min_chunk = _sam3_min_chunk_floor()
+        if int(chunk_size) > min_chunk:
+            next_chunk_size = max(min_chunk, int(chunk_size) // 2)
             # A failed chunk that OOMed while propagating left ``_sam3_chunk_hint.json``
             # (0.7x the frames it managed): use it when it is smaller than plain halving.
             failed_hints = [
@@ -3310,7 +3316,7 @@ def _process_video_chunked(
                 if h is not None
             ]
             if failed_hints:
-                next_chunk_size = max(16, min(next_chunk_size, min(failed_hints)))
+                next_chunk_size = max(min_chunk, min(next_chunk_size, min(failed_hints)))
             _log(
                 f"  [SAM3-CHUNK] {len(failed_chunks)}/{len(chunks)} chunk(s) failed; "
                 f"retrying the complete video with chunk_size={next_chunk_size}"
@@ -3343,7 +3349,9 @@ def _process_video_chunked(
                 postprocess_points=postprocess_points,
                 log=log,
             )
-        reason = f"{len(failed_chunks)}/{len(chunks)} chunks failed at minimum chunk_size=16"
+        reason = (
+            f"{len(failed_chunks)}/{len(chunks)} chunks failed at minimum chunk_size={min_chunk}"
+        )
         _write_failure_marker(output_dir, video_file, reason)
         return False, reason
 
@@ -4836,6 +4844,14 @@ def _sam3_learned_chunk(
         return max(_SAM3_MIN_CHUNK_FRAMES, min(candidates))
     except (KeyError, TypeError, ValueError, ZeroDivisionError):
         return None
+
+
+def _sam3_min_chunk_floor() -> int:
+    """Smallest chunk the retry ladder may reach: 4 on GPUs with <= 8.5 GiB total, else 16."""
+    profile = _sam3_vram_profile()
+    if profile is not None and float(profile.get("total_gib", 0.0)) <= _SAM3_SMALL_VRAM_GIB:
+        return _SAM3_MIN_CHUNK_FRAMES_SMALL_VRAM
+    return _SAM3_MIN_CHUNK_FRAMES
 
 
 def _sam3_pick_chunk_size(

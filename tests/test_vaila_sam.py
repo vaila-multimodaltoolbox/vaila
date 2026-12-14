@@ -437,6 +437,7 @@ def test_chunked_minimum_size_never_merges_partial_output(
     video.write_bytes(b"")
     chunk = tmp_path / "chunk.mp4"
     chunk.write_bytes(b"")
+    monkeypatch.setattr(sam, "_sam3_min_chunk_floor", lambda: 16)  # hermetic: any GPU
     monkeypatch.setattr(sam, "_video_frame_count", lambda _path: 16)
     monkeypatch.setattr(
         sam,
@@ -1040,3 +1041,53 @@ def test_build_sam_cli_argv_includes_prompt(tmp_path: Path) -> None:
     assert "--no-png" in sub_cmd
     assert "--frame-by-frame" in sub_cmd
     assert "--stabilize-ids" not in sub_cmd
+
+
+def test_small_vram_retry_ladder_descends_below_16(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """8 GB class: a failing 16-frame chunk is retried at 8, then 4, then reported at floor 4."""
+    import vaila.vaila_sam as sam
+
+    video = tmp_path / "video.mp4"
+    video.write_bytes(b"")
+    chunk = tmp_path / "chunk.mp4"
+    chunk.write_bytes(b"")
+    sizes: list[int] = []
+    monkeypatch.setattr(sam, "_sam3_min_chunk_floor", lambda: 4)
+    monkeypatch.setattr(sam, "_video_frame_count", lambda _path: 16)
+
+    def fake_split(_video, _dir, size, **_k):
+        sizes.append(int(size))
+        return [(chunk, 0, 16)]
+
+    monkeypatch.setattr(sam, "_split_video_into_chunks", fake_split)
+    monkeypatch.setattr(
+        sam,
+        "run_isolated_gpu_subprocess",
+        lambda *_a, **_k: type("Result", (), {"returncode": sam.EXIT_NEEDS_CHUNKING})(),
+    )
+    ok, reason = sam._process_video_chunked(
+        video,
+        tmp_path / "out",
+        text_prompt="person",
+        frame_index=0,
+        checkpoint=None,
+        max_input_frames=None,
+        save_overlay_mp4=False,
+        save_mask_png=False,
+        chunk_size=16,
+    )
+    assert ok is False
+    assert sizes == [16, 8, 4]
+    assert "minimum chunk_size=4" in reason
+
+
+def test_min_chunk_floor_depends_on_total_vram(monkeypatch: pytest.MonkeyPatch) -> None:
+    import vaila.vaila_sam as sam
+
+    for total, expected in ((7.96, 4), (8.0, 4), (11.9, 16), (24.0, 16), (31.8, 16)):
+        monkeypatch.setattr(sam, "_sam3_vram_profile", lambda t=total: {"total_gib": t})
+        assert sam._sam3_min_chunk_floor() == expected, total
+    monkeypatch.setattr(sam, "_sam3_vram_profile", lambda: None)  # no CUDA
+    assert sam._sam3_min_chunk_floor() == 16

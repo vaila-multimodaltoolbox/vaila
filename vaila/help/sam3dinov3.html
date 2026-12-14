@@ -131,6 +131,11 @@ uv run python -u vaila/sam3dinov3.py -i clip.mp4 -o /tmp/out --dry-run</pre>
     <tr><td><code>--contour-margin</code></td><td><code>8</code></td><td>Dilation (px) applied to the SAM silhouette</td></tr>
     <tr><td><code>--max-persons</code></td><td><code>32</code></td><td>Cap on people per frame</td></tr>
     <tr><td><code>--save-mesh</code></td><td>off</td><td>Write per-frame MHR vertices to <code>meshes/*.npz</code> (large)</td></tr>
+    <tr><td><code>--gpu-workers</code></td><td>1</td><td>N parallel SAM 3D Body processes on one GPU (frame ranges, merged automatically); integer or auto. Measured on an RTX 5090 (1 person, 2084 frames): no speed-up over 1 (8m55 vs 7m53 total) because the GPU time-slices processes — keep 1 unless you have MPS/multiple GPUs</td></tr>
+    <tr><td><code>--profile-timing</code></td><td>off</td><td>Print per-stage timing (decode / guidance / inference / write) at the end</td></tr>
+    <tr><td><code>--no-fast-math</code></td><td>off</td><td>Disable TF32 + cuDNN autotune (default on for CUDA GPUs)</td></tr>
+    <tr><td><code>--sync-io</code></td><td>off</td><td>Write overlay/mesh synchronously (default: ordered background writer thread)</td></tr>
+    <tr><td><code>--mesh-compress</code></td><td>off</td><td>zlib-compress meshes/*.npz (smaller, slower; default is uncompressed)</td></tr>
     <tr><td><code>--no-overlay</code></td><td>off</td><td>Skip the overlay video</td></tr>
     <tr><td><code>--dry-run</code></td><td>off</td><td>Validate and print the plan, no GPU inference</td></tr>
     <tr><td><code>--resume RUN_DIR</code></td><td>–</td><td>Continue an interrupted batch (explicit pin)</td></tr>
