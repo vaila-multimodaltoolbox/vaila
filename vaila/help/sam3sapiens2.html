@@ -29,6 +29,7 @@
     <p><strong>Selected-ID rerender:</strong> after a run, use
     <a href="sam3sapiens2_visualize.html">sam3sapiens2_visualize</a>
     (GUI <strong>SAM3+Sapiens2 Visualize ID</strong>, or CLI <code>--id</code> / interactive prompt).</p>
+    <p><strong>GPU profile (SAM3 stage):</strong> the SAM 3 stage plans its VRAM and chunk size with the per-machine profile (<code>~/.vaila/gpu_profile.json</code>); the first line of the stage shows <code>[SAM3 GPU] ... profile=learned|class-default</code>. See <a href="gpu_profile.html">gpu_profile</a> and <a href="vaila_sam.html">vaila_sam</a>. Only the RTX 4090 was measured; other cards use extrapolated defaults until the machine learns.</p>
   </div>
 
   <h2>Purpose</h2>

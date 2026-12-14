@@ -2,7 +2,7 @@
 
 **App version (GUI/CLI banner):** 0.4.19 (see `vaila.py`). **Package version:** 0.4.19 (`[project].version` in `pyproject.toml`). **Python:** 3.12.x (pinned in-repo for `uv`).
 
-**Last updated:** 2026-12-10
+**Last updated:** 2026-12-12
 
 <p align="center">
   <img src="docs/images/vaila.png" alt="vailá Logo" width="300"/>
@@ -460,7 +460,7 @@ Com _vailá_, você é convidado a explorar, experimentar e criar sem restriçõ
 _vailá_ provides a comprehensive multimodal analysis framework organized into three main sections (Frames A, B, and C) that handle different aspects of biomechanical data processing:
 
 ```bash
-vailá - 07.Dec.2026 v0.4.19 (Python 3.12.16)
+vailá - 12.Dec.2026 v0.4.19 (Python 3.12.16)
                                              o
                                 _,  o |\  _,/
                           |  |_/ |  | |/ / |
@@ -617,6 +617,8 @@ _vailá_ ships **one portable `pyproject.toml` and one `uv.lock` for every compu
 > `export UV_NO_SYNC=1`, or `bash bin/run_vaila.sh`. Explicit `uv sync --no-group cpu
 > --group cuda` is unaffected; the installers and `bin/setup_*` scripts already export
 > `UV_NO_SYNC=1` after their sync.
+
+The installers also detect your GPU and save a per-machine profile (`~/.vaila/gpu_profile.json`: GPU, VRAM, driver, torch, and the SAM 3 chunk sizes the machine proved it can run; no host name, user name or paths). *vailá* uses it to pick the SAM 3 chunk size and keeps learning from each run. Skip the step with `VAILA_SKIP_GPU_PROFILE=1` before installing, turn it off at run time with `VAILA_GPU_PROFILE=off` or `--no-gpu-profile`, and see [`vaila/help/gpu_profile.md`](vaila/help/gpu_profile.md). Only the RTX 4090 was measured; defaults for other VRAM sizes are extrapolated until the machine learns, and the PowerShell and macOS installer steps have not been run.
 
 `[dependency-groups]` declares `cpu`, `cuda` and `cuda129`, and `[tool.uv] conflicts` marks them mutually exclusive, so `uv.lock` stores **all** resolutions at once. A CUDA workstation and a CPU laptop therefore commit **byte-identical** `pyproject.toml` / `uv.lock` — `git pull`, `git commit` and `git push` never need a `git restore` first.
 

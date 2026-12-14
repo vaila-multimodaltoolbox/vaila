@@ -10,6 +10,7 @@
 - **Runtime:** NVIDIA CUDA required (the upstream estimator moves its batch to `cuda` unconditionally)
 - **Retomada:** `--resume /caminho/processed_sam3dinov3_...` pula vídeos já concluídos e reaproveita `sam3/sam_tracks.csv`; informe também `-i` com a pasta original. Sem `--resume`, uma execução repetida com o mesmo `-i`/`-o` já retoma sozinha o `processed_sam3dinov3_*` correspondente (auto-resume); use `--fresh` para forçar uma pasta nova.
 - **Batch recursivo:** `--recursive/-r` com `--depth/-d N` percorre `-i` procurando subpastas com vídeos crus, pulando pastas já processadas e nunca descendo em uma saída `processed_sam3dinov3_*`/`*_visualized_id_N` já gerada.
+- **GPU profile (SAM3 stage):** the SAM 3 stage plans its VRAM and chunk size with the per-machine profile (`~/.vaila/gpu_profile.json`); the first line of the stage shows `[SAM3 GPU] ... profile=learned|class-default`. See [gpu_profile](gpu_profile.md) and [vaila_sam](vaila_sam.md). Only the RTX 4090 was measured; other cards use extrapolated defaults until the machine learns.
 
 ## What this pipeline does
 

@@ -5,7 +5,7 @@ Authors: Paulo Santiago, Sergio Barroso, Felipe Dias, Lennin Abrão
 Email: paulosantiago@usp.br
 GitHub: https://github.com/vaila-multimodaltoolbox/vaila
 Creation Date: 16 April 2026
-Update Date: 19 November 2026
+Update Date: 12 December 2026
 Version: 0.4.19
 
 Description:
@@ -19,7 +19,33 @@ Auth (gated ``facebook/sam3``):
     - Defaults: ``vaila/models/sam3/sam3.pt`` or nested ``.../sam3_weights/sam3.pt``
 
 VRAM / resolution:
-    - Long clips: ``--max-frames`` / ``SAM3_MAX_FRAMES`` / GUI field; **empty = auto** from free VRAM (cap scales up on 16–24 GiB GPUs). **0 = full clip** (every frame to SAM — best overlay sync; needs enough VRAM). Heavy temporal subsample reuses masks across many original frames → motion looks “late”; fix is more frames or **0**.
+    - Long clips: ``--max-frames`` / ``SAM3_MAX_FRAMES`` / GUI field; **empty = auto** from free VRAM. **0 = full clip** (every frame to SAM — best overlay sync; needs enough VRAM). Heavy temporal subsample reuses masks across many original frames → motion looks “late”; fix is more frames or **0**.
+    - Estimator (SAM 3 puts every session frame on the GPU as 1008x1008 fp16, 5.81 MiB, plus the
+      tracker state): ``safe_frames = (free VRAM - model - headroom) / (image_mib + tracked_mib)``,
+      capped by GPU class. Measured on an RTX 4090 (2026-12-12): ~29 MiB per frame in the worst
+      peak (5.8 image + ~24 tracker state, ``SAM3_TRACKED_MIB``), ~4.8 GiB fixed (model + activations)
+      and ~0.35 s per frame whatever the chunk size. Only one GPU model was measured; the learned
+      profile below corrects the figures per machine (``sam3_vram_calibration.json`` is written
+      next to the output; off with ``SAM3_CALIBRATION=0``).
+    - Chunks from the start: when the clip has more frames than ``safe_frames`` (and ``--max-frames``
+      was not given) the coordinator goes straight to divide-and-conquer chunks and prints
+      ``[SAM3] path=chunked(auto) frames=N chunk=C``. ``--chunked`` forces it, ``--no-auto-chunk``
+      keeps the old single pass (temporal subsample when auto exceeds the clip). ``--chunk-size N`` wins.
+    - Learned profile (``vaila.gpu_profile``, ``~/.vaila/gpu_profile.json`` or ``$VAILA_GPU_PROFILE``): after each
+      video the coordinator records the measured chunks and OOMs. The next automatic chunk grows in
+      cautious steps: ``next_probe`` (at most 1.25x the largest chunk proven) when there is no linear
+      fit, or ``min(recommended, 2 x largest proven chunk)`` with one, always limited by what fits in
+      the free VRAM now (this may pass the provisional class ceiling), never above 0.85 x the smallest
+      known OOM chunk, never below 16. When a chunk as long as the whole clip already ran without OOM
+      and still fits, the clip goes as a **single pass** with every frame (``[SAM3] path=single-pass ...
+      proven by profile: max_ok=N``). ``--chunk-size``, ``--chunked`` and ``--no-auto-chunk`` win;
+      ``--no-gpu-profile`` or ``VAILA_GPU_PROFILE=off`` turns reading and writing off (the
+      ``[SAM3 GPU]`` line shows ``profile=learned|class-default``).
+    - OOM while propagating **never retries in the same process** (orphan tensors cannot be freed);
+      the frame count reached gives ``chunk_hint = max(16, 0.7 * propagated)`` for the chunk plan.
+    - ``SAM3_OFFLOAD=0|1|auto`` (default ``0``, off): offload the video tensor and the tracker state
+      to host RAM. ``auto`` needs available RAM >= 3x the clip images + 16 GiB. Measured on the
+      RTX 4090: it saves only ~0.2-0.4 GiB of VRAM and costs ~4 % of speed, so it stays off.
     - Large frames (e.g. 4K): ``--max-input-long-edge`` / ``SAM3_MAX_INPUT_LONG_EDGE`` (defaults depend on GPU size).
     - Heavy OOM: ``--frame-by-frame`` (CUDA VRAM tradeoff only; not a CPU mode).
 
@@ -250,6 +276,130 @@ def _patch_sam3_force_fp32_tracker_backbone_features() -> None:
     _SAM3_BACKBONE_FPN_FP32_PATCHED = True
 
 
+# ---------------------------------------------------------------------------
+# Optional host-RAM offload (SAM3_OFFLOAD).  Default OFF: measured on an RTX 4090 (2026-12-12)
+# it saves only ~0.2-0.4 GiB of VRAM and costs ~4 % of speed (see ``_sam3_offload_wanted``).
+# ---------------------------------------------------------------------------
+_SAM3_OFFLOAD_PATCHED = False
+_SAM3_OFFLOAD_ENABLED = False
+
+
+def _patch_sam3_offload_to_cpu() -> bool:
+    """Make sam3 0.1.3 keep the video tensor and the tracker state in host RAM when asked.
+
+    ``Sam3VideoPredictor.start_session`` calls ``model.init_state(...)`` without
+    ``offload_video_to_cpu`` and ``_init_new_tracker_state`` calls ``tracker.init_state(...)``
+    without ``offload_state_to_cpu``; both default to ``False`` (everything on the GPU).  This
+    patch injects ``True`` as the *default* of those keyword arguments, but only while
+    ``_SAM3_OFFLOAD_ENABLED`` is set (read at call time, so a GUI batch that reuses the
+    process can switch it per video).  An explicit caller value is never overridden.
+
+    **Caveat (read from sam3 0.1.3, not measured on a GPU):** ``init_state`` ends with
+    ``_construct_initial_input_batch`` which runs ``copy_data_to_device(input_batch, device)``
+    on the batch that holds the frames, so ``offload_video_to_cpu=True`` most likely does *not*
+    keep the video tensor off the GPU in this code path (only the tracker state offload,
+    ``offload_state_to_cpu``, is expected to save VRAM).  Phase 0 calibration with
+    ``SAM3_OFFLOAD=1`` vs ``0`` shows which part helps; the video half can then be dropped.
+
+    The signatures are inspected first; if they do not match what sam3 0.1.3 exposes
+    (or sam3 is missing) nothing is patched and one line is printed.  Returns ``True`` when
+    the patch is in place.
+    """
+    global _SAM3_OFFLOAD_PATCHED
+    if _SAM3_OFFLOAD_PATCHED:
+        return True
+    import functools
+    import importlib
+    import inspect
+
+    try:
+        svi = importlib.import_module("sam3.model.sam3_video_inference")
+        stp = importlib.import_module("sam3.model.sam3_tracking_predictor")
+        video_cls = svi.Sam3VideoInference
+        interactive_cls = svi.Sam3VideoInferenceWithInstanceInteractivity
+        tracker_cls = stp.Sam3TrackerPredictor
+        video_params = inspect.signature(video_cls.init_state).parameters
+        tracker_params = inspect.signature(tracker_cls.init_state).parameters
+        new_state_params = list(
+            inspect.signature(interactive_cls._init_new_tracker_state).parameters
+        )
+    except (ImportError, AttributeError, TypeError, ValueError) as exc:
+        print(f"[SAM3] offload patch skipped (sam3 API not found: {exc}).", flush=True)
+        return False
+    if (
+        "offload_video_to_cpu" not in video_params
+        or "offload_state_to_cpu" not in tracker_params
+        or new_state_params[:2] != ["self", "inference_state"]
+    ):
+        print(
+            "[SAM3] offload patch skipped (sam3 signatures differ from 0.1.3); "
+            "running with everything on the GPU.",
+            flush=True,
+        )
+        return False
+
+    orig_video_init = video_cls.init_state
+    orig_tracker_init = tracker_cls.init_state
+
+    @functools.wraps(orig_video_init)
+    def _init_state_offload_video(self, *args, **kwargs):
+        if _SAM3_OFFLOAD_ENABLED and "offload_video_to_cpu" not in kwargs and len(args) < 2:
+            kwargs["offload_video_to_cpu"] = True
+        return orig_video_init(self, *args, **kwargs)
+
+    @functools.wraps(orig_tracker_init)
+    def _init_state_offload_tracker(self, *args, **kwargs):
+        if _SAM3_OFFLOAD_ENABLED and "offload_state_to_cpu" not in kwargs:
+            kwargs["offload_state_to_cpu"] = True
+        return orig_tracker_init(self, *args, **kwargs)
+
+    video_cls.init_state = _init_state_offload_video  # ty: ignore[invalid-assignment]
+    tracker_cls.init_state = _init_state_offload_tracker  # ty: ignore[invalid-assignment]
+    _SAM3_OFFLOAD_PATCHED = True
+    return True
+
+
+def _sam3_offload_mode() -> str:
+    """``SAM3_OFFLOAD`` as ``"0"`` (default), ``"1"`` or ``"auto"``; read at call time."""
+    raw = os.environ.get("SAM3_OFFLOAD", "").strip().lower()
+    if raw in ("1", "true", "yes", "on"):
+        return "1"
+    if raw == "auto":
+        return "auto"
+    return "0"
+
+
+def _sam3_offload_wanted(n_frames: int, *, host: dict[str, float] | None = None) -> bool:
+    """Should this run offload to host RAM?  ``auto``: RAM >= 3x clip images + 16 GiB."""
+    mode = _sam3_offload_mode()
+    if mode == "0":
+        return False
+    if mode == "1":
+        return True
+    if host is None:
+        host = _host_ram_profile()
+    if host is None:
+        return False
+    images_gib = max(0, int(n_frames)) * SAM3_IMAGE_MIB / 1024.0
+    return float(host.get("available_gib", 0.0)) >= 3.0 * images_gib + 16.0
+
+
+def _sam3_apply_offload_policy(n_frames: int) -> bool:
+    """Decide offload for the session about to start and (un)arm the patch; ``True`` = on."""
+    global _SAM3_OFFLOAD_ENABLED
+    wanted = _sam3_offload_wanted(n_frames)
+    if wanted and not _patch_sam3_offload_to_cpu():
+        wanted = False
+    _SAM3_OFFLOAD_ENABLED = bool(wanted)
+    if wanted:
+        print(
+            f"[SAM3] SAM3_OFFLOAD={_sam3_offload_mode()}: video tensor and tracker state kept in "
+            f"host RAM ({n_frames} frames).",
+            flush=True,
+        )
+    return bool(wanted)
+
+
 def _repo_root() -> Path:
     """Project root (parent of the ``vaila`` package directory)."""
     return Path(__file__).resolve().parent.parent
@@ -416,7 +566,7 @@ def _print_sam3_cli_examples() -> None:
 
 
 # Exit codes for the per-video isolated subprocess (see batch CLI loop).
-# When the per-video subprocess exhausts its OOM retry ladder, or detects that
+# When the per-video subprocess hits a CUDA OOM (never retried in-process), or detects that
 # an extreme temporal subsample needs chunked fallback, while running
 # under ``--no-chunked-fallback``, it exits with this code so the *coordinator*
 # (the outer CLI process, which never loaded SAM3 and therefore has a clean
@@ -430,6 +580,35 @@ _SAM3_MIN_TEMP_SUBSAMPLE_FPS = 0.01
 
 class _Sam3NeedsChunkedFallback(RuntimeError):  # noqa: N818
     """Internal signal: skip retrying and run the chunked fallback."""
+
+
+# Fraction of the frames already propagated when the OOM hit that is still considered safe.
+_SAM3_OOM_CHUNK_HINT_FRACTION = 0.7
+_SAM3_MIN_CHUNK_FRAMES = 16
+_SAM3_CHUNK_HINT_FILE = "_sam3_chunk_hint.json"
+
+
+def _sam3_chunk_hint_from_oom(last_propagated: int | None) -> int | None:
+    """``max(16, 0.7 * propagated)``; ``None`` when no frame was propagated (no information)."""
+    if last_propagated is None or int(last_propagated) <= 0:
+        return None
+    return max(_SAM3_MIN_CHUNK_FRAMES, int(_SAM3_OOM_CHUNK_HINT_FRACTION * int(last_propagated)))
+
+
+class _Sam3PropagationOOM(_Sam3NeedsChunkedFallback):
+    """CUDA OOM during ``propagate_in_video``: never retry in this process.
+
+    Subclass of ``_Sam3NeedsChunkedFallback`` so the existing handlers (and the child ->
+    coordinator ``EXIT_NEEDS_CHUNKING`` exit) stop the in-process ladders.  ``last_propagated``
+    is how many frames had outputs when the OOM hit; ``chunk_hint`` is ``0.7x`` that (floor 16).
+    """
+
+    def __init__(self, message: str, *, last_propagated: int = 0) -> None:
+        if _SAM3_NEEDS_CHUNKING_SENTINEL not in message:
+            message = _sam3_needs_chunking_message(message)
+        super().__init__(message)
+        self.last_propagated = int(last_propagated)
+        self.chunk_hint = _sam3_chunk_hint_from_oom(self.last_propagated)
 
 
 def _sam3_needs_chunking_message(reason: str) -> str:
@@ -510,7 +689,7 @@ def _format_subprocess_exit_diagnosis(rc: int) -> str:
     if rc == EXIT_NEEDS_CHUNKING:
         return (
             f"subprocess exit={rc} (EXIT_NEEDS_CHUNKING) — per-video child "
-            "exhausted its OOM retry ladder; coordinator will run the chunked "
+            "hit a CUDA OOM or asked for chunks (no in-process retry); coordinator will run the chunked "
             "divide-and-conquer fallback from a clean GPU."
         )
     if rc < 0:
@@ -816,15 +995,14 @@ def _resolve_bpe_path() -> Path:
 def _auto_max_frames_for_vram() -> int:
     """Estimate a safe frame cap based on **currently free** GPU VRAM.
 
-    Empirical data on RTX 5050 Laptop (7.53 GiB):
-      - 256 frames → 7.23 GiB PyTorch allocated, OOM at +12 MiB
-      - 125 frames → 6.76 GiB PyTorch allocated, OOM at +914 MiB (processing)
-      - Per-frame cost: ~3.6 MiB  |  Model base: ~6.3 GiB
-      - Processing peak: ~0.9 GiB contiguous allocation
+    SAM 3 resizes **every** session frame to 1008x1008 and keeps it on the GPU in fp16
+    (``SAM3_IMAGE_MIB`` = 5.81 MiB), plus the tracker state of every propagated frame
+    (``SAM3_TRACKED_MIB``, an estimate to be calibrated with ``sam3_vram_calibration.json``).
+    The older 3.6 MiB/frame figure came from an 8 GiB laptop and gave thousands of frames on
+    24-32 GiB cards (RTX 5090: ``safe auto frames=6485``, then OOM at frame ~148 of 2084).
 
-    Budget: model_base + N*per_frame + processing_peak + headroom < free_vram
-    With ``expandable_segments:True`` the 0.9 GiB processing allocation can
-    reuse freed memory, so we only reserve 0.5 GiB processing overhead here.
+    Budget: free VRAM - model (~6.3 GiB) - processing (0.5) - headroom (0.5), divided by the
+    per-frame cost, floored at 16 and capped by GPU class.
 
     Using **free** VRAM (not total) is critical in batch mode: even after
     ``predictor.shutdown()`` the previous run leaves reserved memory behind.
@@ -837,10 +1015,13 @@ def _auto_max_frames_for_vram() -> int:
     total_gib = float(profile["total_gib"])
     free_gib = float(profile["free_gib"])
     budget_gib = float(profile["budget_gib"])
+    per_frame = float(profile.get("per_frame_mib", SAM3_IMAGE_MIB + SAM3_TRACKED_MIB))
     print(
         f"[SAM3 VRAM] GPU {total_gib:.1f} GiB total, {free_gib:.1f} GiB free → "
         f"auto max_frames={safe_frames} "
-        f"(model ~{profile['model_gib']:.1f} GiB, budget ~{budget_gib:.1f} GiB for frames)"
+        f"(model ~{profile['model_gib']:.1f} GiB, budget ~{budget_gib:.1f} GiB for frames; "
+        f"{per_frame:.1f} MiB/frame = image {float(profile.get('image_mib', SAM3_IMAGE_MIB)):.2f} "
+        f"+ tracked {float(profile.get('tracked_mib', SAM3_TRACKED_MIB)):.0f})"
     )
     # #region agent log
     _agent_dbg_sam3(
@@ -859,10 +1040,12 @@ def _auto_max_frames_for_vram() -> int:
 
 
 def _sam3_auto_max_frames_upper_bound(total_gib: float) -> int:
-    """Max value for auto ``max_frames`` before budget math clamps lower.
+    """Legacy outer bound for auto ``max_frames`` (kept as an outer limit only).
 
     A hard cap of 128 was safe on 8 GiB laptops but forced 2.7k-frame clips down to
-    ~128 SAM keyframes on 24 GiB cards — overlays looked permanently out of sync.
+    ~128 SAM keyframes on 24 GiB cards.  With the per-frame cost of ``SAM3_IMAGE_MIB`` +
+    ``SAM3_TRACKED_MIB`` the budget math is always far below these values on every GPU
+    class, so the effective class cap is ``_sam3_vram_class_ceiling``.
     """
     if total_gib >= 24.0:
         return 8192
@@ -875,7 +1058,48 @@ def _sam3_auto_max_frames_upper_bound(total_gib: float) -> int:
     return 128
 
 
-def _sam3_vram_profile() -> dict[str, float] | None:
+# SAM 3 resizes every frame to 1008x1008 and keeps it on the GPU as fp16 (3 channels).
+SAM3_IMAGE_SIZE = 1008
+SAM3_IMAGE_MIB = SAM3_IMAGE_SIZE * SAM3_IMAGE_SIZE * 3 * 2 / (1024**2)  # 5.81 MiB
+# Per propagated frame (tracker memory bank, masks, features), on top of ``SAM3_IMAGE_MIB``.
+# MEASURED on an RTX 4090 (sm_89, 2026-12-12; 400-frame 1080p clip, ~4 people; chunks of
+# 32/64/96/128 frames): worst-chunk peaks 5.72/6.76/7.60/8.44 GiB, i.e. ~29 MiB per frame in
+# total (~26 MiB in steady state) and ~4.8 GiB fixed (model 3.35 GiB + ~1.45 GiB activations).
+# 29 - 5.8 = ~23, rounded up to 24.  A crowded scene propagates more state per frame, so the
+# per-machine profile (``vaila.gpu_profile``) may learn a higher value; only one GPU model
+# was measured.  The earlier 70 MiB guess (one RTX 5090 log) was 2.9x too high.
+SAM3_TRACKED_MIB = 24.0
+# Chunks use this fraction of the estimator value (15 % margin) on GPUs with >= 16 GiB.
+_SAM3_CHUNK_MARGIN = 0.85
+_SAM3_SMALL_GPU_GIB = 16.0
+_SAM3_SMALL_GPU_CHUNK_CAP = 48
+
+
+def _sam3_vram_class_ceiling(total_gib: float) -> int:
+    """Frame ceiling per GPU class; the budget math is normally lower (never the reverse)."""
+    if total_gib >= 40.0:
+        return 640
+    if total_gib >= 28.0:
+        return 400
+    if total_gib >= 20.0:
+        return 256
+    if total_gib >= 14.0:
+        return 128
+    if total_gib >= 10.0:
+        return 64
+    return 32
+
+
+def _sam3_vram_class(total_gib: float) -> str:
+    """GPU class label shown in the ``[SAM3 GPU]`` line: ``<=12``, ``24`` or ``32``."""
+    if total_gib <= 12.5:
+        return "<=12"
+    if total_gib < 28.0:
+        return "24"
+    return "32"
+
+
+def _sam3_vram_profile() -> dict[str, Any] | None:
     """Collect non-throwing CUDA/VRAM stats used by SAM3 planning helpers."""
     try:
         import torch
@@ -890,14 +1114,23 @@ def _sam3_vram_profile() -> dict[str, float] | None:
     except Exception:
         return None
 
-    model_gib = 6.3
-    processing_gib = 0.5
-    headroom_gib = 0.5
-    per_frame_mib = 3.6
+    gpu_name = str(getattr(props, "name", "") or "GPU")
+    major, minor = getattr(props, "major", None), getattr(props, "minor", None)
+    sm = f"sm_{major}{minor}" if isinstance(major, int) and isinstance(minor, int) else "sm_??"
+
+    # RTX 4090 calibration: weights 3.35 GiB, ~1.45 GiB fixed activations; the headroom covers
+    # the CUDA context (~0.5 GiB), allocator fragmentation and other processes on the GPU.
+    model_gib = 3.4
+    processing_gib = 1.5
+    headroom_gib = 1.5
+    image_mib = SAM3_IMAGE_MIB
+    tracked_mib = SAM3_TRACKED_MIB
+    per_frame_mib = image_mib + tracked_mib
     budget_gib = max(0.0, free_gib - model_gib - processing_gib - headroom_gib)
     safe_frames = int(budget_gib * 1024 / per_frame_mib)
-    upper = _sam3_auto_max_frames_upper_bound(total_gib)
+    upper = min(_sam3_auto_max_frames_upper_bound(total_gib), _sam3_vram_class_ceiling(total_gib))
     safe_frames = max(16, min(safe_frames, upper))
+    host = _host_ram_profile()
     return {
         "total_gib": total_gib,
         "free_gib": free_gib,
@@ -907,6 +1140,11 @@ def _sam3_vram_profile() -> dict[str, float] | None:
         "processing_gib": processing_gib,
         "headroom_gib": headroom_gib,
         "per_frame_mib": per_frame_mib,
+        "image_mib": image_mib,
+        "tracked_mib": tracked_mib,
+        "gpu_name": gpu_name,
+        "sm": sm,
+        "host_ram_available_gib": (float(host["available_gib"]) if host is not None else None),
     }
 
 
@@ -1303,13 +1541,12 @@ def _sam3_dry_run_report(
         src = f"CLI value (--max-frames {max_input_frames})"
     lines.append(f"max_input_frames source: {src} (resolved initial={resolved_initial})")
 
-    attempts = _sam3_build_oom_retry_attempts(max_input_frames)
-    attempts_display = ", ".join(
-        f"{'auto' if cap is None else cap}->"
-        f"{_resolve_max_input_frames_value(cap, auto_profile=vram_profile)}"
-        for cap in attempts
+    attempts = [max_input_frames]  # single attempt: an OOM is never retried in this process
+    lines.append(
+        "OOM policy: no in-process retry (no frame ladder, no long-edge recode cascade); a CUDA OOM "
+        "exits to the coordinator, which runs chunks of ~0.7x the frames reached "
+        "(floor 16; --chunk-size always wins)."
     )
-    lines.append(f"OOM retry ladder (raw->resolved): {attempts_display}")
     lines.append(
         "Low-FPS temp-video guard: retry caps that would preserve duration below "
         f"{_SAM3_MIN_TEMP_SUBSAMPLE_FPS:g} fps are sent to chunked fallback instead "
@@ -2056,10 +2293,11 @@ def _maybe_subsample_video_for_vram(
 def _read_max_input_long_edge(cli_value: int | None) -> int:
     """Max long edge in pixels for frames fed to SAM3. 0 = do not downscale (native resolution).
 
-    **VRAM:** Even 1920×1080 can OOM at ``--max-frames 1`` on 8 GiB cards (model + backbone
-    features dominate). When env is unset, we auto-pick **1280** if total GPU VRAM < 10 GiB,
-    else **1920**. 4K+ is always scaled down to that cap. Override with ``SAM3_MAX_INPUT_LONG_EDGE``
-    or ``--max-input-long-edge``.
+    SAM 3 resizes every frame to 1008x1008 before the model, so shrinking the *input* does
+    not save model VRAM; it only costs an ffmpeg recode.  The default is therefore **1920** on
+    every GPU (4K+ is scaled down to it to keep decoding/host RAM in check; 1080p is untouched).
+    Override with ``SAM3_MAX_INPUT_LONG_EDGE`` or ``--max-input-long-edge`` (an explicit
+    choice is always honoured).  The OOM path never lowers it.
     """
     if cli_value is not None:
         return max(0, int(cli_value))
@@ -2068,9 +2306,6 @@ def _read_max_input_long_edge(cli_value: int | None) -> int:
         return 0
     if raw:
         return max(0, int(raw))
-    profile = _sam3_vram_profile()
-    if profile is not None and profile["total_gib"] < 10.0:
-        return 1280
     return 1920
 
 
@@ -2855,9 +3090,13 @@ def _process_video_chunked(
     overlap_frames: int = 2,
     postprocess_points: str = "all",
     log: Callable[[str], None] | None = None,
+    oom_chunk_hint: int | None = None,
 ) -> tuple[bool, str]:
     """Divide-and-conquer: split video into temporal chunks, process each in a
     subprocess, merge results.
+
+    ``chunk_size`` (explicit ``--chunk-size``) always wins; otherwise the size is
+    ``clamp(min(estimator or learned profile, oom_chunk_hint))`` (see ``_sam3_pick_chunk_size``).
 
     This is the fallback when the standard OOM retry ladder fails — typically
     because 1920×1080 frames are too large for SAM3 even at max_frames=1.
@@ -2877,22 +3116,24 @@ def _process_video_chunked(
             with contextlib.suppress(OSError, BrokenPipeError):
                 print(s)
 
-    # Determine chunk size.  This is OOM-recovery territory: by definition we
-    # are running because the in-process retry ladder failed for the source
-    # resolution.  Pick a conservative value capped at 48 frames so each chunk
-    # fits comfortably in 24 GiB even at 1080p×1280-long-edge (KV cache for
-    # SAM3's transformer grows ~80–120 MiB per propagated frame, so 48 frames
-    # ≈ 5 GiB KV + 6.3 GiB model + processing).  A larger chunk_size triggered
-    # the same cascade we are trying to escape (debug 2026-04-30: chunk_size=128
-    # OOMed at ~58% propagation of the first 128-frame chunk).
-    if chunk_size is None or chunk_size <= 0:
-        profile = _sam3_vram_profile()
-        auto_safe = int(profile["safe_frames"]) if profile is not None else 64
-        chunk_size = max(16, min(48, auto_safe))
-
+    # Determine chunk size: ``clamp(min(estimator, OOM hint))`` with a floor of 16; GPUs below
+    # 16 GiB keep the historical cap of 48, larger GPUs use ``safe_frames`` with a 15 % margin
+    # (see ``_sam3_pick_chunk_size``).  An explicit ``chunk_size`` is never overridden.  The
+    # halving below stays as the safety net: ``SAM3_TRACKED_MIB`` was measured on one GPU model
+    # only (RTX 4090), and the learned profile corrects it per machine.  Old data point to
+    # re-check with that file: a 128-frame chunk on a 24 GiB card OOMed at ~58 % propagation
+    # (debug 2026-04-30), probably in a poisoned parent process, but not proven.
     n_total = _video_frame_count(str(video_file))
     if n_total <= 0:
         return False, f"Could not read frame count from {video_file}"
+    auto_profile = _sam3_vram_profile() if (chunk_size is None or chunk_size <= 0) else None
+    chunk_size = _sam3_pick_chunk_size(
+        auto_profile,
+        oom_hint=oom_chunk_hint,
+        explicit=chunk_size,
+        learned=_sam3_gpu_profile_learn(auto_profile),
+        n_frames=n_total,
+    )
 
     overlap_frames = max(0, int(overlap_frames))
     _log(
@@ -2967,16 +3208,10 @@ def _process_video_chunked(
         if max_input_frames is not None and max_input_frames > 0:
             effective_max_frames = min(chunk_size, int(max_input_frames))
         cmd += ["--max-frames", str(effective_max_frames)]
-        # Force a tighter spatial cap for chunk subprocesses: the parent landed
-        # in chunked fallback precisely because its frame-cap AND long-edge
-        # ladders failed at the source resolution.  Re-running at the same
-        # resolution per chunk would just OOM again.  Use the user's value if
-        # it is already <=1280, else clamp to 1280.
-        chunk_long_edge = (
-            max_input_long_edge
-            if isinstance(max_input_long_edge, int) and 0 < max_input_long_edge <= 1280
-            else 1280
-        )
+        # No forced downscale: SAM 3 resizes every frame to 1008x1008 anyway, so recoding each
+        # chunk to 1280 px only cost an ffmpeg pass.  Use the user's value (or the default cap,
+        # which still scales 4K+ down to 1920).
+        chunk_long_edge = _read_max_input_long_edge(max_input_long_edge)
         cmd += ["--max-input-long-edge", str(chunk_long_edge)]
         if checkpoint is not None:
             cmd += ["--checkpoint", str(checkpoint)]
@@ -3065,10 +3300,22 @@ def _process_video_chunked(
     if failed_chunks:
         if int(chunk_size) > 16:
             next_chunk_size = max(16, int(chunk_size) // 2)
+            # A failed chunk that OOMed while propagating left ``_sam3_chunk_hint.json``
+            # (0.7x the frames it managed): use it when it is smaller than plain halving.
+            failed_hints = [
+                h
+                for ci_failed in failed_chunks
+                if ci_failed < len(chunk_output_dirs)
+                for h in [_sam3_read_chunk_hint(chunk_output_dirs[ci_failed])]
+                if h is not None
+            ]
+            if failed_hints:
+                next_chunk_size = max(16, min(next_chunk_size, min(failed_hints)))
             _log(
                 f"  [SAM3-CHUNK] {len(failed_chunks)}/{len(chunks)} chunk(s) failed; "
                 f"retrying the complete video with chunk_size={next_chunk_size}"
             )
+            _sam3_stash_failed_calibrations(chunk_output_dirs, output_dir, chunk_size=chunk_size)
             shutil.rmtree(str(chunk_work_dir), ignore_errors=True)
             return _process_video_chunked(
                 video_file,
@@ -3125,6 +3372,8 @@ def _process_video_chunked(
     except Exception as e:
         _log(f"  [SAM3-CHUNK] Merge error: {e}")
         return False, f"Chunk merge failed: {e}"
+    # Fold the per-chunk calibration files in before the chunk work dir is deleted.
+    _sam3_merge_chunk_calibrations(chunk_output_dirs, output_dir, chunk_size=chunk_size)
 
     # Write verbose README + bbox-discoverability alias for sam_tracks.csv
     _write_sam_run_readme(
@@ -3645,7 +3894,8 @@ def _sam3_cuda_oom_help(
         "0 means no subsampling). "
         f"max_input_long_edge={max_input_long_edge} (0 = native / no downscale)."
         f"{spatial}\n"
-        "Fix: unset SAM3_MAX_FRAMES (auto-sizes to GPU VRAM), "
+        "Preferred: --chunked (every frame is kept; --max-frames subsamples time and hurts "
+        "tracking). Otherwise: unset SAM3_MAX_FRAMES (auto-sizes to GPU VRAM), "
         f"{max_hint}. "
         f"{followup_text} Keep weights under vaila/models/sam3/."
     )
@@ -3742,13 +3992,6 @@ def run_sam3_on_video(
         video_path, output_dir, mf
     )
     le_cap = _read_max_input_long_edge(max_input_long_edge)
-    if max_input_long_edge is None and le_cap == 1280:
-        _vprof = _sam3_vram_profile()
-        if _vprof is not None:
-            print(
-                f"[SAM3] Default max_input_long_edge=1280 (GPU total {_vprof['total_gib']:.1f} GiB; "
-                "set SAM3_MAX_INPUT_LONG_EDGE=1920 to try full HD input if you have VRAM headroom)"
-            )
     session_path, temp_spatial, w_sess, h_sess, n_sess = _maybe_downscale_video_long_edge(
         session_path, output_dir, le_cap
     )
@@ -3765,6 +4008,9 @@ def run_sam3_on_video(
     if ckpt_file is not None:
         pred_kw["checkpoint_path"] = str(ckpt_file)
 
+    # Phase 0: read-only calibration (peak VRAM, frames propagated, seconds).
+    _cal = _sam3_calibration_begin()
+    _offload_on = False
     try:
         predictor: Any = None
         outputs_by_frame: dict[int, dict] = {}
@@ -3793,6 +4039,7 @@ def run_sam3_on_video(
 
             gc.collect()
             torch.cuda.empty_cache()
+            _sam3_calibration_after_model_load(_cal)
             _autocast = torch.autocast("cuda", dtype=torch.bfloat16, enabled=_use_bf16)
 
         if frame_by_frame_fallback:
@@ -3933,6 +4180,8 @@ def run_sam3_on_video(
         else:
             if predictor is None:
                 raise RuntimeError("SAM3 predictor failed to initialize.")
+            # SAM3_OFFLOAD (default off): keep the video tensor + tracker state in host RAM.
+            _offload_on = _sam3_apply_offload_policy(int(n_sess))
             try:
                 with _autocast:
                     start = predictor.handle_request(
@@ -3940,6 +4189,14 @@ def run_sam3_on_video(
                     )
             except Exception as e:
                 if type(e).__name__ == "OutOfMemoryError" or "CUDA out of memory" in str(e):
+                    _sam3_calibration_finish(
+                        _cal,
+                        output_dir,
+                        frames=0,
+                        session_frames=int(n_sess),
+                        offload=_offload_on,
+                        oom=True,
+                    )
                     raise RuntimeError(
                         _sam3_cuda_oom_help(
                             max_input_frames=mf,
@@ -3973,28 +4230,54 @@ def run_sam3_on_video(
                     "start_frame_index": fi_run,
                     "max_frame_num_to_track": None,
                 }
-                with _autocast:
-                    for chunk in predictor.handle_stream_request(stream_req):
-                        raw_out = chunk.get("outputs")
-                        if raw_out is None:
-                            continue
-                        outputs_by_frame[int(chunk["frame_index"])] = _sam_frame_outputs_to_numpy(
-                            raw_out
-                        )
+                _sam3_stream_propagation(
+                    predictor,
+                    stream_req,
+                    outputs_by_frame,
+                    _autocast,
+                    session_frames=int(n_sess),
+                    max_input_frames=mf,
+                    max_input_long_edge=le_cap,
+                    on_oom=lambda n_done: _sam3_calibration_finish(
+                        _cal,
+                        output_dir,
+                        frames=n_done,
+                        session_frames=int(n_sess),
+                        offload=_offload_on,
+                        oom=True,
+                    ),
+                )
+            except _Sam3NeedsChunkedFallback:
+                raise
             except Exception as e:
                 if _is_cuda_oom_error(e):
-                    tip_n = _sam3_next_oom_tip(mf)
                     msg = (
                         _sam3_cuda_oom_help(
                             max_input_frames=mf,
                             session_frames=n_sess,
                             max_input_long_edge=le_cap,
                         )
-                        + f"\n\nTip: rerun with --max-frames {tip_n} (or another lower value until it fits)."
+                        + "\n\nCUDA OOM before propagation started; not retrying in this process "
+                        "(the coordinator will run the chunked fallback)."
+                    )
+                    _sam3_calibration_finish(
+                        _cal,
+                        output_dir,
+                        frames=len(outputs_by_frame),
+                        session_frames=int(n_sess),
+                        offload=_offload_on,
+                        oom=True,
                     )
                     raise RuntimeError(msg) from e
                 raise
 
+            _sam3_calibration_finish(
+                _cal,
+                output_dir,
+                frames=len(outputs_by_frame),
+                session_frames=int(n_sess),
+                offload=_offload_on,
+            )
             with contextlib.suppress(Exception):
                 predictor.handle_request({"type": "close_session", "session_id": session_id})
 
@@ -4448,6 +4731,680 @@ def _agent_dbg_sam3(*, hypothesis_id: str, location: str, message: str, data: di
     # #endregion
 
 
+# ---------------------------------------------------------------------------
+# SAM 3 VRAM plan: chunk size, path choice, GPU line, OOM hint, calibration
+# ---------------------------------------------------------------------------
+
+
+# --- Learned per-machine profile (``vaila.gpu_profile``): never fatal, off with VAILA_GPU_PROFILE=off
+
+_SAM3_GPU_PROFILE_OFF_WORDS = ("off", "0", "false", "no", "none", "disabled")
+# Set by ``--no-gpu-profile`` (``main`` rewrites it on every call).
+_SAM3_GPU_PROFILE_FLAG_OFF = False
+_SAM3_PROFILE_SAFETY = 0.85  # hard ceiling = this share of what fits in the free VRAM now
+_SAM3_PROFILE_STEP = 2.0  # a chunk may exceed the largest proven chunk by at most this factor
+
+
+def _sam3_gpu_profile_off() -> bool:
+    """True when the learned profile is disabled (``--no-gpu-profile`` or ``VAILA_GPU_PROFILE=off``)."""
+    if _SAM3_GPU_PROFILE_FLAG_OFF:
+        return True
+    return os.environ.get("VAILA_GPU_PROFILE", "").strip().lower() in _SAM3_GPU_PROFILE_OFF_WORDS
+
+
+def _sam3_gp_print(message: str) -> None:
+    """Best-effort log line (a dropped terminal must not kill an overnight run)."""
+    with contextlib.suppress(OSError, BrokenPipeError):
+        print(message, flush=True)
+
+
+def _sam3_gpu_profile_module() -> Any:
+    """Late, tolerant import of ``gpu_profile`` (package import, then standalone fallback)."""
+    try:
+        from . import gpu_profile as gp
+    except ImportError:
+        import gpu_profile as gp  # ty: ignore[unresolved-import]
+    return gp
+
+
+def _sam3_gpu_profile_learn(
+    profile: dict[str, Any] | None, *, n_frames: int | None = None
+) -> dict[str, Any] | None:
+    """Register this machine and return ``recommend_sam3`` for the free VRAM now, or ``None``.
+
+    Any failure of the profile logs one line and returns ``None``: the run goes on with the
+    estimator.  Needs a CUDA ``profile`` (no GPU, nothing to learn).
+    """
+    if profile is None or _sam3_gpu_profile_off():
+        return None
+    try:
+        gp = _sam3_gpu_profile_module()
+        gp.record_detection()
+        rec = gp.recommend_sam3(free_gib=float(profile["free_gib"]), n_frames=n_frames)
+        return dict(rec) if isinstance(rec, dict) else None
+    except Exception as exc:
+        _sam3_gp_print(
+            f"[SAM3 profile] unavailable ({type(exc).__name__}: {exc}); using the VRAM estimator"
+        )
+        return None
+
+
+def _sam3_hard_cap_frames(profile: dict[str, Any]) -> int:
+    """Frames that fit in the free VRAM now by the estimator maths, without the class ceiling (x0.85)."""
+    per_frame = float(profile.get("per_frame_mib", SAM3_IMAGE_MIB + SAM3_TRACKED_MIB))
+    budget = float(profile.get("budget_gib", 0.0))
+    return int(_SAM3_PROFILE_SAFETY * budget * 1024.0 / per_frame)
+
+
+def _sam3_learned_chunk(
+    profile: dict[str, Any],
+    learned: dict[str, Any],
+    *,
+    base: int,
+    n_frames: int | None = None,
+) -> int | None:
+    """Chunk from a learned profile, or ``None`` when nothing was learned yet.
+
+    The hard cap is what fits in the free VRAM now by the estimator maths *without* the
+    provisional class ceiling (x0.85); it lets a card that proved itself pass the ceiling.
+
+    * Fitted limit (``limit_fit``): ``min(recommended, ceil8(2 x largest proven chunk), hard cap)``.
+    * No fit and no OOM known: ``min(next_probe, hard cap, n_frames)``.  ``next_probe`` is the
+      module's cautious step (at most 1.25x the largest proven chunk), so the profile keeps
+      growing from run to run instead of repeating the proven size.
+    * Always: never above 0.85 x the smallest OOM chunk known, never below 16.
+    * Only OOM marks (nothing proven): ``base`` (the estimator) also caps it.
+    """
+    if learned.get("source") != "learned":
+        return None
+    try:
+        hard = _sam3_hard_cap_frames(profile)
+        max_ok = learned.get("max_ok_frames")
+        oom = learned.get("oom_frames")
+        candidates = [int(learned["chunk_size"]), hard]
+        probe = learned.get("next_probe")
+        if probe and not oom and learned.get("limit_fit") is None:
+            candidates = [int(probe), hard]
+        elif max_ok:
+            candidates.append(-(-int(_SAM3_PROFILE_STEP * int(max_ok)) // 8) * 8)
+        else:
+            candidates.append(base)
+        if n_frames and int(n_frames) > 0:
+            candidates.append(int(n_frames))
+        if oom:
+            candidates.append(int(_SAM3_PROFILE_SAFETY * int(oom)))
+        return max(_SAM3_MIN_CHUNK_FRAMES, min(candidates))
+    except (KeyError, TypeError, ValueError, ZeroDivisionError):
+        return None
+
+
+def _sam3_pick_chunk_size(
+    profile: dict[str, Any] | None,
+    *,
+    oom_hint: int | None = None,
+    explicit: int | None = None,
+    learned: dict[str, Any] | None = None,
+    n_frames: int | None = None,
+) -> int:
+    """Chunk length for divide-and-conquer.
+
+    An explicit ``--chunk-size`` always wins.  Otherwise ``min(estimator, OOM hint)`` with a
+    floor of 16: GPUs below 16 GiB keep the historical cap of 48 frames; larger GPUs use the
+    estimator (``safe_frames``) with a 15 % margin.  With a learned per-machine profile
+    (``learned``, from ``vaila.gpu_profile``) the estimator and its class ceiling give way to
+    ``_sam3_learned_chunk``.  The OOM hint always applies (min).  The halving safety net in
+    ``_process_video_chunked`` still applies if a chunk fails.
+    """
+    if explicit is not None and int(explicit) > 0:
+        return int(explicit)
+    if profile is None:
+        base = _SAM3_SMALL_GPU_CHUNK_CAP
+    else:
+        safe = int(profile.get("safe_frames", 64))
+        total = float(profile.get("total_gib", 0.0))
+        if total >= _SAM3_SMALL_GPU_GIB:
+            base = int(safe * _SAM3_CHUNK_MARGIN)
+        else:
+            base = min(_SAM3_SMALL_GPU_CHUNK_CAP, safe)
+        if learned:
+            from_profile = _sam3_learned_chunk(profile, learned, base=base, n_frames=n_frames)
+            if from_profile is not None:
+                base = from_profile
+    candidates = [base]
+    if oom_hint is not None and int(oom_hint) > 0:
+        candidates.append(int(oom_hint))
+    return max(_SAM3_MIN_CHUNK_FRAMES, min(candidates))
+
+
+def _sam3_proven_single_pass(
+    profile: dict[str, Any], learned: dict[str, Any] | None, n_frames: int
+) -> bool:
+    """True when the profile proved a session as long as the clip, and it fits the free VRAM now."""
+    if not learned or learned.get("source") != "learned":
+        return False
+    try:
+        max_ok = int(learned.get("max_ok_frames") or 0)
+        oom = learned.get("oom_frames")
+        if oom and int(n_frames) >= int(_SAM3_PROFILE_SAFETY * int(oom)):
+            return False
+        return max_ok >= int(n_frames) and int(n_frames) <= _sam3_hard_cap_frames(profile)
+    except (TypeError, ValueError):
+        return False
+
+
+def _sam3_plan_video_path(
+    video_file: Path,
+    *,
+    max_input_frames: int | None,
+    chunk_size: int | None = None,
+    force_chunked: bool = False,
+    no_auto_chunk: bool = False,
+    n_frames: int | None = None,
+    profile: dict[str, Any] | None = None,
+    probe: bool = True,
+    max_frames_explicit: bool | None = None,
+    use_gpu_profile: bool = True,
+) -> dict[str, Any]:
+    """Decide *before* loading SAM 3: single pass or chunks from the start.
+
+    Chunks from the start when the clip has more frames than the estimator's ``safe_frames``
+    (a single pass would OOM, or subsample in time and lose tracking).  Not decided
+    automatically when the user gave ``--max-frames`` / ``SAM3_MAX_FRAMES``
+    (``max_frames_explicit`` overrides that test) or ``--no-auto-chunk``; ``--chunked`` forces it.
+    The learned per-machine profile (``plan["gpu_profile"]``, see ``_sam3_gpu_profile_learn``)
+    sets the chunk size, and keeps a single pass (``plan["max_frames"] = frames``, so SAM sees
+    every frame) when a chunk as long as the whole clip already ran without OOM on this machine
+    and still fits in the free VRAM now.
+    """
+    if n_frames is None:
+        n_frames = _video_frame_count(str(video_file))
+    if profile is None and probe:
+        profile = _sam3_vram_profile()
+    explicit_frames = (
+        _max_frames_was_explicit(max_input_frames)
+        if max_frames_explicit is None
+        else bool(max_frames_explicit)
+    )
+    safe = int(profile["safe_frames"]) if profile is not None else None
+    learned = _sam3_gpu_profile_learn(profile) if use_gpu_profile else None
+    plan: dict[str, Any] = {
+        "path": "single-pass",
+        "auto": False,
+        "frames": int(n_frames),
+        "chunk": None,
+        "safe_frames": safe,
+        "profile": profile,
+        "gpu_profile": learned,
+        "max_frames": None,  # set when a proven single pass must keep every frame
+        "reason": "",
+    }
+    if force_chunked:
+        plan.update(
+            path="chunked",
+            chunk=_sam3_pick_chunk_size(
+                profile, explicit=chunk_size, learned=learned, n_frames=n_frames
+            ),
+            reason="--chunked",
+        )
+    elif no_auto_chunk:
+        plan["reason"] = "--no-auto-chunk"
+    elif explicit_frames:
+        plan["reason"] = "explicit --max-frames / SAM3_MAX_FRAMES"
+    elif profile is None or safe is None or n_frames <= 0:
+        plan["reason"] = "no CUDA profile"
+    elif (
+        n_frames > safe
+        and not (chunk_size is not None and int(chunk_size) > 0)  # explicit chunks keep chunks
+        and _sam3_proven_single_pass(profile, learned, n_frames)
+    ):
+        plan.update(
+            max_frames=int(n_frames),
+            reason=(
+                f"{n_frames} frames > safe_frames={safe}, but proven by profile: "
+                f"max_ok={(learned or {}).get('max_ok_frames')}"
+            ),
+        )
+    elif n_frames > safe:
+        plan.update(
+            path="chunked",
+            auto=True,
+            chunk=_sam3_pick_chunk_size(
+                profile, explicit=chunk_size, learned=learned, n_frames=n_frames
+            ),
+            reason=f"{n_frames} frames > safe_frames={safe}",
+        )
+    else:
+        plan["reason"] = f"{n_frames} frames <= safe_frames={safe}"
+    return plan
+
+
+def _sam3_gpu_banner_line(
+    profile: dict[str, Any],
+    *,
+    frames: int | None,
+    chunk: int | None,
+    offload: bool,
+    learned: dict[str, Any] | None = None,
+) -> str:
+    """One-line GPU summary: ``[SAM3 GPU] <name> sm_XY | total/free GiB | class=... | ...``.
+
+    With a learned-profile recommendation (``learned``) the line ends with
+    ``| profile=learned|class-default [max_ok=<n>] [next_probe=<n>]``.
+    """
+    total = float(profile.get("total_gib", 0.0))
+    per_frame = float(profile.get("per_frame_mib", SAM3_IMAGE_MIB + SAM3_TRACKED_MIB))
+    line = (
+        f"[SAM3 GPU] {profile.get('gpu_name', 'GPU')} {profile.get('sm', 'sm_??')} | "
+        f"{total:.1f}/{float(profile.get('free_gib', 0.0)):.1f} GiB | "
+        f"class={_sam3_vram_class(total)} | "
+        f"frames={frames if frames is not None else '-'} "
+        f"chunk={chunk if chunk else '-'} | "
+        f"offload={'on' if offload else 'off'} | per-frame={per_frame:.1f} MiB"
+    )
+    if learned:
+        line += f" | profile={learned.get('source', 'class-default')}"
+        if learned.get("max_ok_frames"):
+            line += f" max_ok={learned['max_ok_frames']}"
+        if learned.get("next_probe"):
+            line += f" next_probe={learned['next_probe']}"
+    return line
+
+
+def _sam3_announce_plan(plan: dict[str, Any], log: Callable[[str], None]) -> None:
+    """Print the GPU line and the chosen path (single pass or chunks)."""
+    profile = plan.get("profile")
+    chunk = plan.get("chunk")
+    frames = int(plan.get("frames", 0))
+    if profile is not None:
+        session = int(chunk) if chunk else frames
+        log(
+            _sam3_gpu_banner_line(
+                profile,
+                frames=frames,
+                chunk=chunk,
+                offload=_sam3_offload_wanted(session),
+                learned=plan.get("gpu_profile"),
+            )
+        )
+    if plan.get("path") == "chunked":
+        kind = "auto" if plan.get("auto") else "forced"
+        log(
+            f"[SAM3] path=chunked({kind}) frames={frames} chunk={chunk}  ({plan.get('reason', '')})"
+        )
+    else:
+        log(f"[SAM3] path=single-pass frames={frames}  ({plan.get('reason', '')})")
+
+
+def _sam3_write_chunk_hint(
+    output_dir: Path, *, last_propagated: int, chunk_hint: int, reason: str = ""
+) -> None:
+    """Leave a tiny file for the coordinator when a child exits with ``EXIT_NEEDS_CHUNKING``."""
+    with contextlib.suppress(OSError):
+        output_dir.mkdir(parents=True, exist_ok=True)
+        (output_dir / _SAM3_CHUNK_HINT_FILE).write_text(
+            json.dumps(
+                {
+                    "last_propagated": int(last_propagated),
+                    "chunk_hint": int(chunk_hint),
+                    "reason": reason[:300],
+                },
+                indent=2,
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+
+
+def _sam3_read_chunk_hint(output_dir: Path, *, consume: bool = True) -> int | None:
+    """Read (and by default delete) the hint written by ``_sam3_write_chunk_hint``."""
+    path = output_dir / _SAM3_CHUNK_HINT_FILE
+    if not path.is_file():
+        return None
+    try:
+        value = int(json.loads(path.read_text(encoding="utf-8")).get("chunk_hint", 0))
+    except (OSError, ValueError, TypeError):
+        value = 0
+    if consume:
+        with contextlib.suppress(OSError):
+            path.unlink(missing_ok=True)
+    return value if value > 0 else None
+
+
+def _sam3_stream_propagation(
+    predictor: Any,
+    stream_req: dict[str, Any],
+    outputs_by_frame: dict[int, dict],
+    autocast: contextlib.AbstractContextManager[object],
+    *,
+    session_frames: int,
+    max_input_frames: int,
+    max_input_long_edge: int,
+    on_oom: Callable[[int], object] | None = None,
+) -> None:
+    """Run ``propagate_in_video`` filling ``outputs_by_frame``.
+
+    On CUDA OOM, count the frames already propagated and raise ``_Sam3PropagationOOM``: the
+    caller must **not** retry in this process (the orphan tensors stay until it exits).
+    """
+    try:
+        with autocast:
+            for chunk in predictor.handle_stream_request(stream_req):
+                raw_out = chunk.get("outputs")
+                if raw_out is None:
+                    continue
+                outputs_by_frame[int(chunk["frame_index"])] = _sam_frame_outputs_to_numpy(raw_out)
+    except Exception as e:
+        if not _is_cuda_oom_error(e):
+            raise
+        n_done = len(outputs_by_frame)
+        if on_oom is not None:
+            with contextlib.suppress(Exception):
+                on_oom(n_done)
+        hint = _sam3_chunk_hint_from_oom(n_done)
+        msg = (
+            _sam3_cuda_oom_help(
+                max_input_frames=max_input_frames,
+                session_frames=session_frames,
+                max_input_long_edge=max_input_long_edge,
+            )
+            + f"\n\nCUDA OOM after {n_done} propagated frame(s) of {session_frames}. "
+            "Not retrying in this process (its GPU memory cannot be fully released); "
+            + (
+                f"the coordinator will use chunks of about {hint} frames."
+                if hint
+                else "the coordinator will run the chunked fallback."
+            )
+        )
+        raise _Sam3PropagationOOM(msg, last_propagated=n_done) from e
+
+
+# --- Phase 0: calibration (read-only; ``SAM3_CALIBRATION=0`` turns it off) ---------------
+
+_SAM3_CALIBRATION_FILE = "sam3_vram_calibration.json"
+
+
+def _sam3_calibration_enabled() -> bool:
+    return os.environ.get("SAM3_CALIBRATION", "").strip().lower() not in (
+        "0",
+        "false",
+        "no",
+        "off",
+    )
+
+
+def _sam3_calibration_begin() -> dict[str, Any] | None:
+    """Snapshot GPU + free VRAM and reset the peak counter; ``None`` without CUDA/torch."""
+    if not _sam3_calibration_enabled():
+        return None
+    try:
+        import torch
+
+        if not torch.cuda.is_available():
+            return None
+        dev = torch.cuda.current_device()
+        props = torch.cuda.get_device_properties(dev)
+        free_bytes, _ = torch.cuda.mem_get_info(dev)
+        major, minor = getattr(props, "major", None), getattr(props, "minor", None)
+        with contextlib.suppress(Exception):
+            torch.cuda.reset_peak_memory_stats()
+        return {
+            "gpu_name": str(getattr(props, "name", "") or "GPU"),
+            "sm": f"sm_{major}{minor}" if isinstance(major, int) and isinstance(minor, int) else "",
+            "total_gib": round(props.total_memory / (1024**3), 3),
+            "free_gib_start": round(free_bytes / (1024**3), 3),
+            "model_alloc_gib": None,
+            "model_load_peak_gib": None,
+            "_t0": time.perf_counter(),
+        }
+    except Exception:
+        return None
+
+
+def _sam3_calibration_after_model_load(cal: dict[str, Any] | None) -> None:
+    """Record the model-load peak/steady allocation, then restart the peak counter."""
+    if cal is None:
+        return
+    try:
+        import torch
+
+        cal["model_load_peak_gib"] = round(torch.cuda.max_memory_allocated() / (1024**3), 3)
+        cal["model_alloc_gib"] = round(torch.cuda.memory_allocated() / (1024**3), 3)
+        with contextlib.suppress(Exception):
+            torch.cuda.reset_peak_memory_stats()
+        cal["_t0"] = time.perf_counter()
+    except Exception:
+        return
+
+
+def _sam3_write_calibration(output_dir: Path, record: dict[str, Any]) -> Path | None:
+    """Write ``sam3_vram_calibration.json``; never raises (``SAM3_CALIBRATION=0`` -> no-op)."""
+    if not _sam3_calibration_enabled():
+        return None
+    try:
+        output_dir.mkdir(parents=True, exist_ok=True)
+        path = output_dir / _SAM3_CALIBRATION_FILE
+        path.write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
+        return path
+    except (OSError, TypeError, ValueError):
+        return None
+
+
+def _sam3_calibration_finish(
+    cal: dict[str, Any] | None,
+    output_dir: Path,
+    *,
+    frames: int,
+    session_frames: int,
+    offload: bool = False,
+    oom: bool = False,
+) -> Path | None:
+    """Close a calibration record (peak, MiB/frame, seconds) and write it next to the output."""
+    if cal is None:
+        return None
+    try:
+        import torch
+
+        peak_gib = torch.cuda.max_memory_allocated() / (1024**3)
+    except Exception:
+        return None
+    model_gib = cal.get("model_alloc_gib")
+    frames = max(0, int(frames))
+    per_frame = None
+    tracked = None
+    if frames > 0 and model_gib is not None:
+        extra_mib = (peak_gib - float(model_gib)) * 1024.0
+        per_frame = extra_mib / frames
+        images_mib = 0.0 if offload else max(0, int(session_frames)) * SAM3_IMAGE_MIB
+        tracked = (extra_mib - images_mib) / frames
+    record = {k: v for k, v in cal.items() if not k.startswith("_")}
+    record.update(
+        {
+            "frames": frames,
+            "session_frames": int(session_frames),
+            "peak_gib": round(peak_gib, 3),
+            "mib_per_frame_estimate": round(per_frame, 2) if per_frame is not None else None,
+            "tracked_mib_estimate": round(tracked, 2) if tracked is not None else None,
+            "seconds": round(time.perf_counter() - float(cal.get("_t0", time.perf_counter())), 2),
+            "offload": bool(offload),
+            "oom": bool(oom),
+            "image_mib": round(SAM3_IMAGE_MIB, 3),
+            "tracked_mib_assumed": SAM3_TRACKED_MIB,
+        }
+    )
+    return _sam3_write_calibration(output_dir, record)
+
+
+_SAM3_CALIBRATION_FAILED_FILE = "sam3_vram_calibration_failed.json"
+
+
+def _sam3_stash_failed_calibrations(
+    chunk_dirs: list[Path], output_dir: Path, *, chunk_size: int
+) -> None:
+    """Keep the calibration of a failed chunk size (often ``oom=true``) before its dir is wiped."""
+    if not _sam3_calibration_enabled():
+        return
+    stash = output_dir / _SAM3_CALIBRATION_FAILED_FILE
+    attempts: list[dict[str, Any]] = []
+    with contextlib.suppress(OSError, ValueError):
+        if stash.is_file():
+            attempts = list(json.loads(stash.read_text(encoding="utf-8")))
+    for d in chunk_dirs:
+        with contextlib.suppress(OSError, ValueError):
+            rec = json.loads((d / _SAM3_CALIBRATION_FILE).read_text(encoding="utf-8"))
+            rec["chunk_size_attempted"] = int(chunk_size)
+            attempts.append(rec)
+    with contextlib.suppress(OSError, TypeError, ValueError):
+        stash.write_text(json.dumps(attempts, indent=2) + "\n", encoding="utf-8")
+
+
+def _sam3_merge_chunk_calibrations(
+    chunk_dirs: list[Path], output_dir: Path, *, chunk_size: int
+) -> Path | None:
+    """Fold per-chunk calibration files into one summary in ``output_dir`` (before cleanup)."""
+    if not _sam3_calibration_enabled():
+        return None
+    records: list[dict[str, Any]] = []
+    for d in chunk_dirs:
+        try:
+            records.append(json.loads((d / _SAM3_CALIBRATION_FILE).read_text(encoding="utf-8")))
+        except (OSError, ValueError):
+            continue
+    if not records:
+        return None
+    import statistics
+
+    estimates = [
+        float(r["mib_per_frame_estimate"])
+        for r in records
+        if r.get("mib_per_frame_estimate") is not None
+    ]
+    first = records[0]
+    summary: dict[str, Any] = {
+        "gpu_name": first.get("gpu_name"),
+        "sm": first.get("sm"),
+        "total_gib": first.get("total_gib"),
+        "free_gib_start": first.get("free_gib_start"),
+        "model_load_peak_gib": first.get("model_load_peak_gib"),
+        "frames": sum(int(r.get("frames", 0)) for r in records),
+        "peak_gib": max(float(r.get("peak_gib", 0.0)) for r in records),
+        "mib_per_frame_estimate": round(statistics.median(estimates), 2) if estimates else None,
+        "seconds": round(sum(float(r.get("seconds", 0.0)) for r in records), 2),
+        "offload": any(bool(r.get("offload")) for r in records),
+        "chunk_size": int(chunk_size),
+        "chunks": records,
+    }
+    stash = output_dir / _SAM3_CALIBRATION_FAILED_FILE
+    if stash.is_file():
+        with contextlib.suppress(OSError, ValueError):
+            summary["failed_attempts"] = json.loads(stash.read_text(encoding="utf-8"))
+        with contextlib.suppress(OSError):
+            stash.unlink(missing_ok=True)
+    previous = output_dir / _SAM3_CALIBRATION_FILE
+    if previous.is_file():
+        with contextlib.suppress(OSError, ValueError):
+            old = json.loads(previous.read_text(encoding="utf-8"))
+            if "chunks" not in old:
+                summary["single_pass_attempt"] = old
+    return _sam3_write_calibration(output_dir, summary)
+
+
+# --- Learned profile: one record per video, written by the coordinator only -------------
+
+
+def _sam3_text_is_oom(text: object) -> bool:
+    """True for an error text that says CUDA ran out of memory (or asks for chunks because of it)."""
+    raw = str(text or "")
+    return "out of memory" in raw.lower() or _is_sam3_needs_chunking_error(raw)
+
+
+def _sam3_profile_calibration(
+    output_dir: Path,
+    *,
+    ok: bool,
+    since: float | None = None,
+    oom_frames: int | None = None,
+) -> dict[str, Any] | None:
+    """Rows to learn from, built from ``sam3_vram_calibration.json`` of one finished video.
+
+    Gathers the finished chunks (or the single pass), plus every attempt that ended out of
+    memory (``failed_attempts`` / ``single_pass_attempt`` of the merged file).  ``since`` ignores
+    a file older than this run (a stale file would be learned twice).  A failed run
+    (``ok=False``) is only worth recording when OOM evidence exists: an OOM row, or
+    ``oom_frames`` (the chunk that was attempted); otherwise ``None`` (a non-OOM failure must not
+    teach the profile that the size does not fit).
+    """
+    path = output_dir / _SAM3_CALIBRATION_FILE
+    data: dict[str, Any] = {}
+    with contextlib.suppress(OSError, ValueError):
+        if since is None or path.stat().st_mtime >= since - 2.0:
+            loaded = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                data = loaded
+    rows = data.get("chunks")
+    chunks: list[dict[str, Any]] = [
+        c
+        for c in (rows if isinstance(rows, list) and rows else [data] if data else [])
+        if isinstance(c, dict)
+    ]
+    extra: list[Any] = [data.get("single_pass_attempt"), *(data.get("failed_attempts") or [])]
+    chunks += [c for c in extra if isinstance(c, dict) and c.get("oom")]
+    has_oom = any(bool(c.get("oom")) for c in chunks)
+    if not ok and not has_oom:
+        if not oom_frames or int(oom_frames) <= 0:
+            return None
+        chunks.append({"session_frames": int(oom_frames), "frames": int(oom_frames), "oom": True})
+    if not chunks:
+        return None
+    return {
+        "model_load_peak_gib": data.get("model_load_peak_gib"),
+        "chunk_size": data.get("chunk_size"),
+        "chunks": chunks,
+    }
+
+
+def _sam3_gpu_profile_record(
+    output_dir: Path,
+    *,
+    ok: bool,
+    since: float | None = None,
+    oom_frames: int | None = None,
+    log: Callable[[str], None] | None = None,
+) -> None:
+    """Feed ``gpu_profile.record_sam3_run`` once for one finished video; never raises.
+
+    Call it from the coordinator only (the process that ran the plan), never from the
+    per-video child or a chunk child, so a video is learned exactly once.
+    """
+    if _sam3_gpu_profile_off():
+        return
+    emit = log or _sam3_gp_print
+    try:
+        cal = _sam3_profile_calibration(output_dir, ok=ok, since=since, oom_frames=oom_frames)
+        if cal is None:
+            return
+        gp = _sam3_gpu_profile_module()
+        state = gp.record_sam3_run(cal, ok=ok)
+        if not isinstance(state, dict):
+            return
+        fit = state.get("fit")
+        fit_txt = (
+            f"{fit['fixed_gib']}+{fit['slope_mib']}MiB/frame"
+            if isinstance(fit, dict) and "fixed_gib" in fit and "slope_mib" in fit
+            else "n/a"
+        )
+        next_probe = None
+        with contextlib.suppress(Exception):
+            next_probe = gp.recommend_sam3().get("next_probe")
+        emit(
+            f"[SAM3 profile] learned: fit={fit_txt} "
+            f"max_ok={state.get('max_ok_frames') or 'none'} "
+            f"oom={state.get('oom_frames') or 'none'} "
+            f"next_probe={next_probe or 'none'}"
+        )
+    except Exception as exc:
+        emit(f"[SAM3 profile] not recorded ({type(exc).__name__}: {exc}); the run is unaffected")
+
+
 def _sam3_build_oom_retry_attempts(
     max_input_frames: int | None,
     *,
@@ -4542,20 +5499,27 @@ def _process_one_video_with_oom_retry(
     chunk_size: int | None = None,
     overlap_frames: int = 2,
     log: Callable[[str], None] | None = None,
+    force_chunked: bool = False,
+    no_auto_chunk: bool = False,
+    max_frames_explicit: bool | None = None,
 ) -> tuple[bool, str]:
-    """Run one video; on CUDA OOM retry with descending frame caps
-    (e.g. auto→64→32→24→16→12→8→4→2→1).
+    """Run one video: single pass, or chunks from the start when the clip is too long.
 
     Returns ``(success, message)``.  ``message`` is empty on success.
 
-    Note (debug session 42b4a5, Apr 2026): ``_release_sam3_gpu_memory()`` is
-    called at the top of each attempt, NOT inside the ``except`` block.  Runtime
-    logs proved the ``except``-block call is a no-op while ``e`` is alive — its
-    traceback pins ~7 GiB of inner SAM3 tensors that Python's gc cannot reach
-    until ``e`` is auto-deleted at the end of the except scope.  An additional
-    ~13 GiB of C++-side orphan tensors on OOM is unrecoverable in-process, which
-    is why the CLI batch loop spawns one subprocess per video.  See
-    ``.claude/skills/sam3-video/SKILL.md`` § *Why subprocess-per-video*.
+    Path choice (only when this process may chunk, i.e. not under ``--no-chunked-fallback``):
+    a clip with more frames than the estimator's ``safe_frames`` goes straight to
+    ``_process_video_chunked`` (``--chunked`` forces it, ``--no-auto-chunk`` disables the
+    decision, an explicit ``--max-frames`` keeps the single pass).
+
+    **A CUDA OOM never triggers an in-process retry** (no 64->32->... frame ladder, no
+    1280->960->640->512 recode cascade): SAM3's orphan C++ tensors (~13 GiB) are only freed
+    when the process exits (debug session 42b4a5, Apr 2026; see
+    ``.claude/skills/sam3-video/SKILL.md`` § *Why subprocess-per-video*).  An OOM while
+    propagating carries ``last_propagated``; ``chunk_hint = max(16, 0.7 * last_propagated)``
+    goes to ``_process_video_chunked``.  Under ``--no-chunked-fallback`` (per-video child or
+    chunk child) the hint is written to ``_sam3_chunk_hint.json`` in ``output_dir`` and the
+    caller exits with ``EXIT_NEEDS_CHUNKING`` so the coordinator (clean GPU) chunks.
     """
 
     def _log(s: str) -> None:
@@ -4567,19 +5531,13 @@ def _process_one_video_with_oom_retry(
                 print(s)
 
     n_src_frames = _video_frame_count(str(video_file))
-    attempts = _sam3_build_oom_retry_attempts(
-        max_input_frames,
-        total_frames=n_src_frames,
-    )
     # #region agent log
     _agent_dbg_sam3(
         hypothesis_id="H1",
         location="vaila_sam.py:_process_one_video_with_oom_retry",
-        message="oom_retry_attempts_built",
+        message="single_attempt_no_in_process_oom_retry",
         data={
             "max_input_frames": max_input_frames,
-            "attempts": attempts,
-            "n": len(attempts),
             "total_frames": n_src_frames,
         },
     )
@@ -4587,10 +5545,32 @@ def _process_one_video_with_oom_retry(
 
     last_err: str = ""
     needs_chunking_reason = ""
-    mf_try: int | None = None
-    for attempt_idx, mf_try in enumerate(attempts, start=1):
+    oom_chunk_hint: int | None = None
+    last_propagated = 0
+    plan: dict[str, Any] = {}
+    run_started = time.time()
+    if not no_chunked_fallback:
+        plan = _sam3_plan_video_path(
+            video_file,
+            max_input_frames=max_input_frames,
+            chunk_size=chunk_size,
+            force_chunked=force_chunked,
+            no_auto_chunk=no_auto_chunk,
+            n_frames=n_src_frames,
+            max_frames_explicit=max_frames_explicit,
+        )
+        _sam3_announce_plan(plan, _log)
+        if plan["path"] == "chunked":
+            needs_chunking_reason = _sam3_needs_chunking_message(
+                f"chunks from the start ({plan['reason']})"
+            )
+
+    if not needs_chunking_reason:
         _release_sam3_gpu_memory()
-        mf_try_resolved = _read_max_input_frames(mf_try)
+        # A single pass proven by the profile keeps every frame (no temporal subsample).
+        single_pass_frames = plan.get("max_frames")
+        run_max_frames = int(single_pass_frames) if single_pass_frames else max_input_frames
+        mf_try_resolved = _read_max_input_frames(run_max_frames)
         try:
             run_sam3_on_video(
                 video_file,
@@ -4598,7 +5578,7 @@ def _process_one_video_with_oom_retry(
                 text_prompt,
                 frame_index=frame_index,
                 checkpoint=checkpoint,
-                max_input_frames=mf_try,
+                max_input_frames=run_max_frames,
                 max_input_long_edge=max_input_long_edge,
                 save_overlay_mp4=save_overlay_mp4,
                 save_mask_png=save_mask_png,
@@ -4615,94 +5595,38 @@ def _process_one_video_with_oom_retry(
                 contours_format=contours_format,
                 contours_gzip=contours_gzip,
             )
+            if not no_chunked_fallback:  # the coordinator learns once per video; children never do
+                _sam3_gpu_profile_record(output_dir, ok=True, since=run_started, log=_log)
             return True, ""
         except _Sam3NeedsChunkedFallback as e:
             last_err = str(e)
             needs_chunking_reason = last_err
+            oom_chunk_hint = getattr(e, "chunk_hint", None)
+            last_propagated = int(getattr(e, "last_propagated", 0) or 0)
             _log(f"  [SAM3] {last_err}")
-            break
         except Exception as e:
             last_err = str(e)
             if not _is_cuda_oom_error(e):
                 _write_failure_marker(output_dir, video_file, last_err, traceback.format_exc())
                 return False, last_err
-            if attempt_idx >= len(attempts):
-                # Fall through to chunking fallback
-                break
-            next_mf = attempts[attempt_idx]
-            next_tip = (
-                next_mf
-                if isinstance(next_mf, int) and next_mf > 0
-                else _sam3_next_oom_tip(mf_try_resolved)
-            )
-            # #region agent log
-            _agent_dbg_sam3(
-                hypothesis_id="H1",
-                location="vaila_sam.py:_process_one_video_with_oom_retry",
-                message="cuda_oom_retrying",
-                data={
-                    "attempt_idx": attempt_idx,
-                    "len_attempts": len(attempts),
-                    "mf_try": mf_try,
-                    "next_mf": next_mf,
-                    "video": str(video_file),
-                },
-            )
-            # #endregion
+            # OOM before/at load (nothing propagated): the process is poisoned just the same.
+            if not _is_sam3_needs_chunking_error(last_err):
+                last_err = _sam3_needs_chunking_message(last_err)
+            needs_chunking_reason = last_err
             _log(
-                f"  [SAM3] CUDA OOM at max_frames={mf_try_resolved}; "
-                f"retrying with max_frames={next_tip}..."
+                f"  [SAM3] CUDA OOM at max_frames={mf_try_resolved}; not retrying in this "
+                "process (orphan GPU tensors); moving to chunks from a clean process."
             )
-    # Frame-cap ladder exhausted; 4K+ sources often OOM at session_frames=1 — lower long edge.
-    smf = mf_try if mf_try is not None else (attempts[-1] if attempts else 1)
-    user_le = _read_max_input_long_edge(max_input_long_edge)
-    for le in () if needs_chunking_reason else (1280, 960, 640, 512):
-        if user_le > 0 and le >= user_le:
-            continue
-        _release_sam3_gpu_memory()
-        _log(
-            f"  [SAM3] CUDA OOM persists for {video_file.name}; "
-            f"retrying with max_input_long_edge={le}px (spatial downscale) "
-            f"and max_input_frames={smf!r}..."
-        )
-        try:
-            run_sam3_on_video(
-                video_file,
+        if oom_chunk_hint is not None and no_chunked_fallback:
+            _sam3_write_chunk_hint(
                 output_dir,
-                text_prompt,
-                frame_index=frame_index,
-                checkpoint=checkpoint,
-                max_input_frames=smf,
-                max_input_long_edge=le,
-                save_overlay_mp4=save_overlay_mp4,
-                save_mask_png=save_mask_png,
-                frame_by_frame_fallback=frame_by_frame_fallback,
-                overlay_rich=overlay_rich,
-                draw_contour=draw_contour,
-                draw_box=draw_box,
-                draw_id=draw_id,
-                draw_centroid=draw_centroid,
-                save_contours=save_contours,
-                save_tracks_csv=save_tracks_csv,
-                delete_mask_png=delete_mask_png,
-                stabilize_ids=stabilize_ids,
-                contours_format=contours_format,
-                contours_gzip=contours_gzip,
+                last_propagated=last_propagated,
+                chunk_hint=oom_chunk_hint,
+                reason=last_err,
             )
-            return True, ""
-        except _Sam3NeedsChunkedFallback as e:
-            last_err = str(e)
-            needs_chunking_reason = last_err
-            _log(f"  [SAM3] {last_err}")
-            break
-        except Exception as e:
-            last_err = str(e)
-            if not _is_cuda_oom_error(e):
-                _write_failure_marker(output_dir, video_file, last_err, traceback.format_exc())
-                return False, last_err
-    # All retry attempts exhausted — fall back to divide-and-conquer chunking.
-    # This splits the video into temporal segments small enough for VRAM,
-    # processes each in an isolated subprocess, then merges the masks.
+    # Divide-and-conquer chunking.  Splits the video into temporal segments sized by the VRAM
+    # estimator (and the OOM hint, if any), processes each in an isolated subprocess, then
+    # merges the masks.
     #
     # Recursion guard (debug session 2026-04-30, local Videos test):
     # When ``_process_video_chunked`` spawns a chunk subprocess, it passes
@@ -4712,36 +5636,20 @@ def _process_one_video_with_oom_retry(
     # ``max(16, …)`` — chunking a 16-frame video yields exactly one chunk equal
     # to the input, OOMs, and recurses forever.
     if no_chunked_fallback:
-        if needs_chunking_reason:
-            disabled_reason = last_err or _sam3_needs_chunking_message(
-                "chunked fallback required but disabled"
-            )
-            _log(
-                f"  [SAM3] Chunked fallback required for {video_file.name} "
-                "(--no-chunked-fallback set; returning sentinel to coordinator)"
-            )
-            _write_failure_marker(output_dir, video_file, disabled_reason)
-            return False, disabled_reason
+        disabled_reason = last_err or _sam3_needs_chunking_message(
+            "chunked fallback required but disabled"
+        )
         _log(
-            f"  [SAM3] All OOM retries exhausted for {video_file.name} "
-            "(--no-chunked-fallback set; refusing to recurse into another chunked split)"
+            f"  [SAM3] Chunked fallback required for {video_file.name} "
+            "(--no-chunked-fallback set; returning sentinel to coordinator)"
         )
-        _write_failure_marker(
-            output_dir,
-            video_file,
-            last_err or "All OOM retries exhausted (chunked fallback disabled)",
-        )
-        return False, last_err or "All OOM retries exhausted (chunked fallback disabled)"
-    if needs_chunking_reason:
-        _log(
-            f"  [SAM3] Chunked fallback required for {video_file.name}; "
-            "falling back to divide-and-conquer chunking..."
-        )
-    else:
-        _log(
-            f"  [SAM3] All OOM retry attempts exhausted for {video_file.name}; "
-            "falling back to divide-and-conquer chunking..."
-        )
+        _write_failure_marker(output_dir, video_file, disabled_reason)
+        return False, disabled_reason
+    _log(
+        f"  [SAM3] Chunked processing for {video_file.name}"
+        + (f" (OOM hint: chunks of ~{oom_chunk_hint} frames)" if oom_chunk_hint else "")
+        + "..."
+    )
     # #region agent log
     _agent_dbg_sam3(
         hypothesis_id="H6",
@@ -4780,10 +5688,19 @@ def _process_one_video_with_oom_retry(
         chunk_size=chunk_size,
         overlap_frames=overlap_frames,
         log=log,
+        oom_chunk_hint=oom_chunk_hint,
     )
     if ok:
         _log(f"  [SAM3] Chunked processing succeeded for {video_file.name}")
+        _sam3_gpu_profile_record(output_dir, ok=True, since=run_started, log=_log)
         return True, chunk_msg
+    _sam3_gpu_profile_record(
+        output_dir,
+        ok=False,
+        since=run_started,
+        oom_frames=(plan.get("chunk") if _sam3_text_is_oom(chunk_msg) else None),
+        log=_log,
+    )
     _write_failure_marker(output_dir, video_file, f"Chunked fallback failed: {chunk_msg}")
     return False, f"Chunked fallback failed: {chunk_msg}"
 
@@ -6037,7 +6954,29 @@ def main() -> None:
         type=int,
         default=None,
         metavar="N",
-        help="Chunk size for divide-and-conquer fallback. Larger values reduce model reloads but can OOM.",
+        help="Chunk size for divide-and-conquer (fallback, --chunked or the automatic choice); "
+        "always wins over the VRAM estimator and the OOM hint. "
+        "Larger values reduce model reloads but can OOM.",
+    )
+    parser.add_argument(
+        "--chunked",
+        action="store_true",
+        help="Process in divide-and-conquer chunks from the start (skip the single pass). "
+        "Chunk length = --chunk-size, else the VRAM estimator (see the [SAM3 GPU] line).",
+    )
+    parser.add_argument(
+        "--no-auto-chunk",
+        action="store_true",
+        help="Do not choose chunks automatically when the clip has more frames than the "
+        "estimated safe_frames (old behaviour: single pass; with auto max-frames the clip is "
+        "temporally subsampled). An explicit --max-frames already disables the automatic choice.",
+    )
+    parser.add_argument(
+        "--no-gpu-profile",
+        action="store_true",
+        help="Do not read or write the learned per-machine GPU profile (~/.vaila/gpu_profile.json, "
+        "or $VAILA_GPU_PROFILE; VAILA_GPU_PROFILE=off does the same): chunk sizes then come "
+        "from the VRAM estimator only.",
     )
     parser.add_argument(
         "--overlap-frames",
@@ -6117,6 +7056,8 @@ def main() -> None:
         # this process is itself a chunk spawned by _process_video_chunked
     )
     args = parser.parse_args()
+    global _SAM3_GPU_PROFILE_FLAG_OFF
+    _SAM3_GPU_PROFILE_FLAG_OFF = bool(args.no_gpu_profile)
 
     keep_mask_png = bool(args.keep_mask_png) or bool(args.keep_masks)
     if args.delete_mask_png:
@@ -6230,6 +7171,8 @@ def main() -> None:
             no_chunked_fallback=bool(args.no_chunked_fallback),
             chunk_size=args.chunk_size,
             overlap_frames=int(getattr(args, "overlap_frames", 2)),
+            force_chunked=bool(args.chunked),
+            no_auto_chunk=bool(args.no_auto_chunk),
         )
         if ok:
             print(f"  Done: {out_dir}")
@@ -6284,6 +7227,9 @@ def main() -> None:
             output_base = args.output / f"processed_sam_{ts}"
         output_base.mkdir(parents=True, exist_ok=True)
 
+        # Recorded BEFORE the host-RAM adjustment below overwrites ``args.max_frames``: only a
+        # value the user typed (CLI/env) disables the automatic chunks-from-the-start choice.
+        max_frames_user_explicit = _max_frames_was_explicit(args.max_frames)
         adjusted_max_frames = _host_ram_adjusted_auto_max_frames(
             video_files,
             max_input_frames=args.max_frames,
@@ -6374,7 +7320,9 @@ def main() -> None:
             scope = "single-video" if len(video_files) == 1 else "each video"
             _log(f"[batch] subprocess-per-video isolation: ENABLED ({scope} in a fresh process)")
 
-            def _build_isolated_cmd(video_file: Path, out_dir: Path) -> list[str]:
+            def _build_isolated_cmd(
+                video_file: Path, out_dir: Path, max_frames: int | None = None
+            ) -> list[str]:
                 cmd_local = [
                     sys.executable,
                     str(Path(__file__).resolve()),
@@ -6394,7 +7342,9 @@ def main() -> None:
                     # the chunked fallback from a clean state.
                     "--no-chunked-fallback",
                 ]
-                if args.max_frames is not None:
+                if max_frames is not None:  # proven single pass: every frame goes to SAM
+                    cmd_local += ["--max-frames", str(max_frames)]
+                elif args.max_frames is not None:
                     cmd_local += ["--max-frames", str(args.max_frames)]
                 if args.max_input_long_edge is not None:
                     cmd_local += ["--max-input-long-edge", str(args.max_input_long_edge)]
@@ -6443,22 +7393,37 @@ def main() -> None:
                     Path(exact_output).resolve() if exact_output else output_base / video_file.stem
                 )
                 out_dir.mkdir(parents=True, exist_ok=True)
-                cmd = _build_isolated_cmd(video_file, out_dir)
-                env = os.environ.copy()
-                env.setdefault("TQDM_DISABLE", "1")
-                env.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
-                try:
-                    gpu_result = run_isolated_gpu_subprocess(
-                        cmd,
-                        env=env,
-                        device=0,
-                        log=lambda message: _log(f"  [SAM3] {message}"),
-                    )
-                    rc = gpu_result.returncode
-                except KeyboardInterrupt:
-                    _log(f"  INTERRUPTED on {video_file.name}")
-                    failed_cli.append(f"{video_file.name}: interrupted")
-                    raise
+                run_started = time.time()
+                # The coordinator (clean GPU), not the child, decides single pass vs chunks.
+                plan = _sam3_plan_video_path(
+                    video_file,
+                    max_input_frames=args.max_frames,
+                    chunk_size=args.chunk_size,
+                    force_chunked=bool(args.chunked),
+                    no_auto_chunk=bool(args.no_auto_chunk),
+                    max_frames_explicit=max_frames_user_explicit,
+                )
+                _sam3_announce_plan(plan, _log)
+                oom_chunk_hint: int | None = None
+                if plan["path"] == "chunked":
+                    rc = EXIT_NEEDS_CHUNKING  # chunks from the start: no single-pass child
+                else:
+                    cmd = _build_isolated_cmd(video_file, out_dir, plan.get("max_frames"))
+                    env = os.environ.copy()
+                    env.setdefault("TQDM_DISABLE", "1")
+                    env.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
+                    try:
+                        gpu_result = run_isolated_gpu_subprocess(
+                            cmd,
+                            env=env,
+                            device=0,
+                            log=lambda message: _log(f"  [SAM3] {message}"),
+                        )
+                        rc = gpu_result.returncode
+                    except KeyboardInterrupt:
+                        _log(f"  INTERRUPTED on {video_file.name}")
+                        failed_cli.append(f"{video_file.name}: interrupted")
+                        raise
                 if rc == 0:
                     complete, reason = validate_sam_run_complete(
                         out_dir,
@@ -6466,14 +7431,24 @@ def main() -> None:
                     )
                     if complete:
                         _log(f"  Done: {out_dir} — {reason}")
+                        # Learned once per video, here (the child never records).
+                        _sam3_gpu_profile_record(out_dir, ok=True, since=run_started, log=_log)
                         continue
                     rc = 1
                     _write_failure_marker(out_dir, video_file, reason)
                     _log(f"  ERROR on {video_file.name}: {reason}")
                 if rc == EXIT_NEEDS_CHUNKING:
+                    # Hint left by a child that OOMed while propagating (0.7x frames reached).
+                    oom_chunk_hint = _sam3_read_chunk_hint(out_dir)
                     _log(
-                        f"  [coordinator] {video_file.name}: per-video subprocess requested chunked fallback; "
-                        "running chunked divide-and-conquer from coordinator (clean GPU)..."
+                        f"  [coordinator] {video_file.name}: "
+                        + (
+                            "chunks from the start"
+                            if plan["path"] == "chunked"
+                            else "per-video subprocess requested chunked fallback"
+                        )
+                        + (f" (OOM hint: ~{oom_chunk_hint} frames/chunk)" if oom_chunk_hint else "")
+                        + "; running chunked divide-and-conquer from coordinator (clean GPU)..."
                     )
                     import shutil as _shutil_local
 
@@ -6510,6 +7485,18 @@ def main() -> None:
                         chunk_size=args.chunk_size,
                         overlap_frames=int(getattr(args, "overlap_frames", 2)),
                         postprocess_points=args.postprocess_points,
+                        oom_chunk_hint=oom_chunk_hint,
+                    )
+                    _sam3_gpu_profile_record(
+                        out_dir,
+                        ok=chunk_ok,
+                        since=run_started,
+                        oom_frames=(
+                            plan.get("chunk")
+                            if (not chunk_ok and _sam3_text_is_oom(chunk_msg))
+                            else None
+                        ),
+                        log=_log,
                     )
                     if chunk_ok:
                         _log(f"  Done (chunked): {out_dir} — {chunk_msg}")
@@ -6518,6 +7505,8 @@ def main() -> None:
                         _log(f"  ERROR on {video_file.name}: {err_msg}")
                         failed_cli.append(f"{video_file.name}: {err_msg}")
                 else:
+                    # Only recorded when the child left OOM evidence (a non-OOM failure teaches nothing).
+                    _sam3_gpu_profile_record(out_dir, ok=False, since=run_started, log=_log)
                     err_msg = _format_subprocess_exit_diagnosis(rc)
                     _log(f"  ERROR on {video_file.name}: {err_msg}")
                     failed_cli.append(f"{video_file.name}: {err_msg}")
@@ -6556,6 +7545,9 @@ def main() -> None:
                     no_chunked_fallback=bool(args.no_chunked_fallback),
                     chunk_size=args.chunk_size,
                     overlap_frames=int(getattr(args, "overlap_frames", 2)),
+                    force_chunked=bool(args.chunked),
+                    no_auto_chunk=bool(args.no_auto_chunk),
+                    max_frames_explicit=max_frames_user_explicit,
                 )
                 if ok:
                     _log(f"  Done: {out_dir}")

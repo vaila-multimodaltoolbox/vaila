@@ -64,6 +64,8 @@ bash install_vaila_linux.sh
 6. Runs `uv sync --frozen ...` against the committed universal `uv.lock`, then
    verifies CUDA wheels and the Sapiens2 editable install if those extras were
    selected.
+   Then it detects the GPU and saves the machine profile (`~/.vaila/gpu_profile.json`,
+   see [gpu_profile](../vaila/help/gpu_profile.md)); skip with `VAILA_SKIP_GPU_PROFILE=1`.
 7. Adds finishing touches: a desktop entry and SSH-transfer setup for the File Manager.
 
 For the auto-detecting alternative (same logic, callable any time you want to
@@ -121,7 +123,10 @@ powershell -ExecutionPolicy Bypass -File .\install_vaila_win.ps1
 4. Detects an NVIDIA GPU and prompts for optional extras (`sam`, `sapiens`, `fifa`).
 5. Picks the PyTorch dependency group: `--no-group cpu --group cuda` for NVIDIA
    CUDA 12.8 + TensorRT, otherwise the default `cpu` group. No file is copied.
-6. Runs `uv sync --frozen ...` against the committed universal `uv.lock`.
+6. Runs `uv sync --frozen ...` against the committed universal `uv.lock`, then detects
+   the GPU and saves the machine profile (`~/.vaila/gpu_profile.json`, see
+   [gpu_profile](../vaila/help/gpu_profile.md); skip with `$env:VAILA_SKIP_GPU_PROFILE = "1"`;
+   this PowerShell step has not been run yet).
 7. Adds finishing touches: PowerShell/batch launchers, Desktop and Start Menu
    shortcuts, and a Windows Terminal profile.
 
@@ -178,7 +183,10 @@ bash install_vaila_mac.sh
    hardware).
 5. Uses the default `cpu` dependency group — on macOS the PyPI PyTorch wheel **is**
    the Metal/MPS build, so no file is copied or swapped.
-6. Runs `uv sync --frozen ...` against the committed universal `uv.lock`.
+6. Runs `uv sync --frozen ...` against the committed universal `uv.lock`, then runs
+   the GPU detection that saves the machine profile (`~/.vaila/gpu_profile.json`; no
+   CUDA GPU on a Mac, so it records the CPU/MPS defaults; skip with
+   `VAILA_SKIP_GPU_PROFILE=1`; this macOS step has not been run yet).
 7. Builds a full `.app` bundle (with icon conversion) so _vailá_ can be launched from
    Applications/Launchpad like a native app.
 

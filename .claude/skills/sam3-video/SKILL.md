@@ -163,6 +163,10 @@ Text prompt is open-vocabulary (no fixed class list). `person` is only the defau
 | `--delete-mask-png` | — | — | Delete masks/ and sam_masks_manifest.csv after exports finish (this is now the default behavior) |
 | `--keep-masks` | — | — | Alias for --keep-mask-png |
 | `--frame-by-frame` | — | — | Per-frame fallback (no temporal tracking) |
+| `--chunk-size` | — | N | Chunk length; always wins over the estimator, the machine profile and the OOM hint (v0.4.19) |
+| `--chunked` | — | — | Chunks from the start, skip the single pass (v0.4.19) |
+| `--no-auto-chunk` | — | — | Do not go to chunks automatically when frames > estimated `safe_frames` (old single pass) (v0.4.19) |
+| `--no-gpu-profile` | — | — | Do not read/write `~/.vaila/gpu_profile.json` (same as `VAILA_GPU_PROFILE=off`) (v0.4.19) |
 | `--download-weights` | — | — | Download from HF |
 | `--open-help` | — | — | Open help in browser |
 | `--no-isolate-batch` | — | — | Disable subprocess-per-video isolation in batch mode (legacy in-process loop). Default isolation is ON when batch has >1 video; do not disable unless debugging. |
@@ -184,15 +188,24 @@ SAM 3 loads **all session frames** onto the GPU. Long clips exceed VRAM easily.
 
 vailá auto-sets `PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True` before the first `import torch` to reduce fragmentation OOMs.
 
+### VRAM plan and machine profile (v0.4.19, 2026-12-12)
+
+- **Estimator, measured on an RTX 4090 only** (400 frames 1080p, chunks 32/64/96/128, peaks 5.72/6.76/7.60/8.44 GiB): about **29 MiB per frame** at the worst peak (`SAM3_IMAGE_MIB` 5.81 + `SAM3_TRACKED_MIB` 24), about **4.8 GiB fixed** (model 3.35 GiB), about **0.35 s/frame**, nearly independent of the chunk size. A larger chunk or a single pass removes chunk seams but is not faster. The old 70 MiB tracker estimate was 2.9x too high. Other VRAM sizes (3090, 5090, 8/12/16/32 GiB) are extrapolations until the machine learns; claim no speed gains that were not measured.
+- **Chunks from the start:** frames > `safe_frames` (and no `--max-frames`) goes straight to chunks and prints `[SAM3] path=chunked(auto) frames=N chunk=C` (`_sam3_plan_video_path`). The `[SAM3 GPU] ...` line ends with `profile=learned|class-default`.
+- **Machine profile:** `vaila/gpu_profile.py`, file `~/.vaila/gpu_profile.json` (`$VAILA_GPU_PROFILE`; `off` disables). Key = GPU + sm + VRAM + torch major.minor, no host/user. `SAM3_CALIBRATION` (default on) writes `sam3_vram_calibration.json`, which the profile learns from (linear fit, `max_ok_frames`, `oom_frames`); chunk rule (`_sam3_learned_chunk`): no fit and no OOM -> `next_probe` (<= 1.25x the largest proven chunk); with a linear fit -> `min(recommended, 2 x max_ok, hard cap of free VRAM)` (`_sam3_hard_cap_frames`, x0.85, may pass the class ceiling); with a known OOM never above 0.85 x it; floor 16. Single pass when a session as long as the clip was proven and fits the free VRAM now (`_sam3_proven_single_pass`; log `path=single-pass ... proven by profile: max_ok=N`). `--chunk-size`, `--chunked`, `--no-auto-chunk` win. **Measured, one RTX 4090 and one 400-frame 1080p clip (not a guarantee for other videos/GPUs):** run1 class-default chunk 217 -> 10.76 GiB, 145.5 s; run2 same; run3 chunk 264 (next_probe) -> 11.99 GiB, 147.4 s; run4 chunk 400 (fit) -> 15.54 GiB, 153.4 s; run5 single-pass -> 15.54 GiB, 152.6 s; no OOM; fit converged to ~4.2 GiB + 29.3 MiB/frame; time/frame ~0.36-0.38 s throughout, so a bigger chunk or single pass removes ID seams but is not faster. CLI: `python -m vaila.gpu_profile detect [--write] [--json] | show | reset [--yes] | record <json> [--failed]`. Help: `vaila/help/gpu_profile.md`. YOLO/Sapiens2 batches there are class defaults, not measured.
+- **`SAM3_OFFLOAD`** (default `0`): measured on the 4090 it saves only ~0.2-0.4 GiB and costs ~4 % speed; leave off.
+
 ### Batch loop guarantees
 
 - **Subprocess-per-video isolation (default for batch >1 video)**: each video is spawned in a fresh `python vaila_sam.py --input <single.mp4> --video-output-dir <out>` subprocess. When the subprocess exits (success or OOM crash), the OS releases 100% of GPU memory, so the next video always starts with `alloc=0`. Disable with `--no-isolate-batch` to fall back to the legacy in-process loop.
 - Between videos in legacy in-process mode: `del predictor` + `gc.collect()` + `torch.cuda.empty_cache()` (helper `_release_sam3_gpu_memory`).
-- On CUDA OOM (inside each subprocess): **auto-retry** with `max_frames=64`, then `max_frames=32` (helper `_process_one_video_with_oom_retry`) before giving up. Top-of-loop release of `Exception e` happens at the start of each retry iteration so its traceback frames stop pinning ~7 GiB of inner SAM3 tensors.
+- On CUDA OOM **while propagating** (inside each subprocess, v0.4.19): **no in-process retry**; the process exits with `SAM3_NEEDS_CHUNKING` (exit 7) and the coordinator runs the chunked path with `chunk_hint = max(16, 0.7 x propagated frames)` (`_sam3_chunk_hint.json`). The earlier `max_frames=64 -> 32` retry and the long-edge cascade (1280 -> 960 -> 640 -> 512) were removed. (Historical, before v0.4.19: `_process_one_video_with_oom_retry` retried with `max_frames=64`, then `32`.)
 - On final failure: write `FAILED_sam.txt` inside the per-video output folder (no more silent empty dirs); subprocess exits with code 3 and the parent batch loop logs `subprocess exit=3` and continues with the next video.
 - GUI: progress window (`SamBatchProgress`) running the batch on a background thread; supports Cancel.
 
 ### Why subprocess-per-video (debug session 42b4a5, Apr 2026)
+
+**Rule (v0.4.19): an OOM in propagation leaves the process, with no in-process retry.** The orphan tensors of a failed `start_session`/`propagate_in_video` cannot be freed by Python (hypothesis H7 below), so any retry in the same process runs on a poisoned GPU; the right response is to exit and let the coordinator chunk from a clean process. Do not reintroduce frame or resolution ladders inside the process.
 
 Multi-video batches kept failing with cascading `CUDA OOM while loading the video into SAM3` after the first OOM, even with the 256→64→32 retry ladder. Runtime instrumentation (`_dbg_log` → `.cursor/debug-42b4a5.log`) tested and rejected:
 

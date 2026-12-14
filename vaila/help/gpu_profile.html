@@ -1,0 +1,149 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>vailá - gpu_profile</title>
+    <style>
+        body {
+            font-family: Arial, sans-serif;
+            margin: 40px;
+            line-height: 1.6;
+            background-color: #f5f5f5;
+        }
+        .container {
+            max-width: 1000px;
+            margin: 0 auto;
+            background: white;
+            padding: 30px;
+            border-radius: 8px;
+            box-shadow: 0 2px 10px rgba(0,0,0,0.1);
+        }
+        h1 { color: #2c3e50; border-bottom: 3px solid #3498db; padding-bottom: 10px; }
+        h2 { color: #34495e; margin-top: 30px; border-bottom: 2px solid #ecf0f1; padding-bottom: 5px; }
+        h3 { color: #555; margin-top: 20px; }
+        .module-info { background: #ecf0f1; padding: 15px; border-radius: 5px; margin: 20px 0; }
+        .functions { background: #f8f9fa; padding: 15px; border-left: 4px solid #28a745; margin: 15px 0; }
+        .docstring { background: #fff3cd; padding: 15px; border-left: 4px solid #ffc107; margin: 15px 0; }
+        .info-box { background: #d1ecf1; padding: 15px; border-left: 4px solid #17a2b8; margin: 15px 0; }
+        .warning-box { background: #f8d7da; padding: 15px; border-left: 4px solid #dc3545; margin: 15px 0; }
+        .success-box { background: #d4edda; padding: 15px; border-left: 4px solid #28a745; margin: 15px 0; }
+        code { background: #e9ecef; padding: 2px 6px; border-radius: 3px; font-family: 'Courier New', monospace; }
+        pre { background: #1e293b; color: #e2e8f0; padding: 15px; border-radius: 5px; overflow-x: auto; font-size: 0.9rem; }
+        pre code { background: none; padding: 0; color: inherit; }
+        .footer { margin-top: 40px; padding-top: 20px; border-top: 1px solid #dee2e6; color: #6c757d; font-size: 0.9em; }
+        ul li { margin: 5px 0; }
+        table { width: 100%; border-collapse: collapse; margin: 15px 0; }
+        table th, table td { border: 1px solid #dee2e6; padding: 8px; text-align: left; }
+        table th { background-color: #f8f9fa; font-weight: bold; }
+        .tree { background: #f8f9fa; padding: 15px; border-radius: 5px; font-family: 'Courier New', monospace; white-space: pre; overflow-x: auto; border: 1px solid #dee2e6; line-height: 1.4; }
+        a { color: #2980b9; }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <h1>vailá - gpu_profile</h1>
+
+        <div class="module-info">
+            <h3>Module Information</h3>
+            <p><strong>Category:</strong> Utils</p>
+            <p><strong>File:</strong> vaila/gpu_profile.py</p>
+            <p><strong>Version:</strong> 0.4.19</p>
+            <p><strong>Updated:</strong> 12 December 2026</p>
+            <p><strong>Authors:</strong> Paulo Santiago</p>
+            <p><strong>GUI Interface:</strong> No (used by the installers and by <a href="vaila_sam.html">vaila_sam</a>)</p>
+            <p><strong>CLI Interface:</strong> Yes (<code>python -m vaila.gpu_profile ...</code>)</p>
+            <p><strong>Email:</strong> paulosantiago@usp.br</p>
+            <p><strong>GitHub:</strong> <a href="https://github.com/vaila-multimodaltoolbox/vaila">vaila-multimodaltoolbox/vaila</a></p>
+            <p><strong>License:</strong> AGPL-3.0</p>
+        </div>
+
+        <div class="docstring">
+            <h3>Description</h3>
+            <p>
+                <strong>gpu_profile</strong> keeps a small per-machine profile that <i>vailá</i> learns by itself: what the computer is (GPU, VRAM, driver, torch) and what the heavy video-AI tools proved they can do on it. The next run then starts &ldquo;as far as the machine holds&rdquo; instead of from a fixed guess. Today only the SAM 3 video stage (<a href="vaila_sam.html">vaila_sam</a>, and therefore SAM3+DINOv3 and SAM3+Sapiens2) learns from it.
+            </p>
+        </div>
+
+        <h2>How it works</h2>
+        <ol>
+            <li><strong>Detection.</strong> The installers call <code>python -m vaila.gpu_profile detect --write</code>. Detection reads <code>nvidia-smi</code> (no CUDA context, so it is safe while another job is using the GPU) and the torch version from the package metadata; torch itself is imported only as a last resort when <code>nvidia-smi</code> is missing. With no GPU it prints <code>no CUDA GPU detected; CPU defaults will be used</code> and the tools keep their defaults.</li>
+            <li><strong>Learning.</strong> After each SAM 3 video, <i>vailá</i> reads <code>sam3_vram_calibration.json</code> (peaks and OOMs per chunk) and updates the entry of this machine: a linear fit <code>peak = fixed + slope × frames</code>, the largest chunk that finished without OOM (<code>max_ok_frames</code>) and the smallest chunk that ran out of memory (<code>oom_frames</code>). A run that died with OOM is recorded as failed.</li>
+            <li><strong>Recommendation.</strong> <code>recommend_sam3</code> returns the limit of the fit, the largest chunk proven (<code>max_ok_frames</code>), the smallest chunk that ran out of memory (<code>oom_frames</code>) and a cautious <code>next_probe</code> (at most 1.25× the largest chunk proven). The SAM 3 planner in <a href="vaila_sam.html">vaila_sam</a> then chooses:
+                <ul>
+                    <li><strong>no linear fit and no known OOM:</strong> <code>next_probe</code>, limited by the free VRAM and the clip length, so the profile keeps growing from run to run;</li>
+                    <li><strong>with a linear fit:</strong> <code>min(recommended, 2 × max_ok, hard cap of the free VRAM)</code>;</li>
+                    <li><strong>with a known OOM:</strong> never above 0.85 × the smallest OOM chunk; never below 16 frames;</li>
+                    <li><strong>single pass:</strong> when a session as long as the whole clip was already proven (<code>max_ok ≥ frames</code>) and it fits in the free VRAM now;</li>
+                    <li><code>--chunk-size</code>, <code>--chunked</code> and <code>--no-auto-chunk</code> always win. The first line of a SAM 3 run shows <code>profile=learned</code> or <code>profile=class-default</code>.</li>
+                </ul></li>
+            <li><strong>Nothing learned yet.</strong> The machine falls back to a default per VRAM class (<code>&lt;=8</code>, <code>12</code>, <code>16</code>, <code>24</code>, <code>32</code>, <code>48+</code> GiB).</li>
+        </ol>
+
+        <div class="warning-box">
+            <strong>What is measured and what is not.</strong> Only the RTX 4090 was measured (see <a href="vaila_sam.html#vram-plan">vaila_sam</a>). On it, five runs of the same 400-frame 1080p clip went from chunk 217 (class default) to 264, to 400 and to a single pass, with peaks of 10.76, 11.99 and 15.54 GiB and about the same time (145–153 s, no OOM); that is one machine and one video, not a guarantee for others, and the single pass was measured only on that clip. The SAM 3 defaults for 8, 12, 16 and 32 GiB cards (RTX 3090 and 5090 included) are <strong>extrapolations</strong> until the machine learns its own limits. The YOLO and Sapiens2 batch sizes returned by <code>recommend_batch</code> are <strong>only defaults per VRAM class, not measured</strong>. Any statement that one card is faster than another is an estimate.
+        </div>
+
+        <h2>Where the file is</h2>
+        <table>
+            <tr><th>Item</th><th>Value</th></tr>
+            <tr><td>Default path</td><td><code>~/.vaila/gpu_profile.json</code> (Windows: <code>%USERPROFILE%\.vaila\gpu_profile.json</code>)</td></tr>
+            <tr><td>Override</td><td>environment variable <code>VAILA_GPU_PROFILE=/path/to/file.json</code></td></tr>
+            <tr><td>Format</td><td>JSON, schema <code>vaila_gpu_profile_v1</code>: <code>{"machines": {"&lt;fingerprint&gt;": {"hardware": {...}, "tasks": {"sam3": {...}}, "updated": "&lt;iso&gt;"}}}</code></td></tr>
+            <tr><td>Key of a machine</td><td>GPU name, sm, rounded VRAM and torch major.minor joined by vertical bars, for example <code>&lt;GPU name&gt;|sm_89|24GiB|torch2.13</code> (no host name, no user name)</td></tr>
+            <tr><td>Writes</td><td>atomic (temporary file + replace); an unreadable file is moved to <code>gpu_profile.json.bad</code> and replaced by an empty profile</td></tr>
+        </table>
+        <p>One file can hold several machines (for example when the home folder is shared); each machine only reads and changes its own entry.</p>
+
+        <h2>Command line</h2>
+        <pre><code># On a CUDA machine always use --no-sync (a bare `uv run` would reinstall the CPU wheels)
+uv run --no-sync python -m vaila.gpu_profile detect            # print this machine's hardware summary
+uv run --no-sync python -m vaila.gpu_profile detect --write    # ... and store it in the profile (what the installers run)
+uv run --no-sync python -m vaila.gpu_profile detect --json     # raw JSON on stdout
+uv run --no-sync python -m vaila.gpu_profile show              # the stored entry of this machine
+uv run --no-sync python -m vaila.gpu_profile reset --yes       # delete only this machine's entry (asks without --yes)
+uv run --no-sync python -m vaila.gpu_profile record /path/to/sam3_vram_calibration.json            # learn from one run
+uv run --no-sync python -m vaila.gpu_profile record /path/to/sam3_vram_calibration.json --failed   # that run died out of memory</code></pre>
+        <p>Python:</p>
+        <pre><code>from vaila.gpu_profile import record_detection, recommend_sam3, recommend_batch
+record_detection()                        # what the installer does
+recommend_sam3(n_frames=426)["chunk_size"]
+recommend_batch("yolo")["batch"]          # class default, not measured</code></pre>
+
+        <h2>How to reset</h2>
+        <ul>
+            <li>Forget what this machine learned: <code>python -m vaila.gpu_profile reset --yes</code>.</li>
+            <li>Start over completely: delete <code>~/.vaila/gpu_profile.json</code> (it is recreated on the next detection or SAM 3 run).</li>
+        </ul>
+
+        <h2>How to turn it off</h2>
+        <table>
+            <tr><th>Where</th><th>How</th></tr>
+            <tr><td>One SAM 3 run</td><td><code>--no-gpu-profile</code></td></tr>
+            <tr><td>Every run</td><td><code>export VAILA_GPU_PROFILE=off</code> (also <code>0</code>, <code>false</code>, <code>no</code>, <code>none</code>, <code>disabled</code>): reading and writing stop and no file is created</td></tr>
+            <tr><td>At install time</td><td><code>VAILA_SKIP_GPU_PROFILE=1</code> (PowerShell: <code>$env:VAILA_SKIP_GPU_PROFILE = "1"</code>) before running the installer</td></tr>
+        </table>
+        <p>The installer step never fails the installation: if detection does not work it prints <code>GPU profile skipped; vaila will detect your GPU on first run</code>.</p>
+
+        <h2>Privacy</h2>
+        <div class="info-box">
+            The profile holds <strong>only hardware and software facts of the machine</strong>: GPU name, compute capability, VRAM, driver, torch/CUDA version, CPU thread count, RAM size, OS and Python version, plus the chunk sizes, peaks and OOMs of the runs. It has no host name, no user name, no video names and no paths, and the module never opens a network connection. The file stays on your disk.
+        </div>
+
+        <h2>Installers</h2>
+        <p><code>install_vaila_linux.sh</code>, <code>install_vaila_mac.sh</code> and <code>install_vaila_win.ps1</code> have a step &ldquo;Detecting GPU and saving the machine profile&rdquo; right after the dependencies are synced. <strong>Tested:</strong> the Linux step. <strong>Not tested:</strong> the PowerShell step and the macOS step (no PowerShell and no Mac were available); on macOS the profile will say no CUDA GPU, since SAM 3 needs NVIDIA CUDA.</p>
+
+        <h2>Version History</h2>
+        <ul>
+            <li><strong>v0.4.19 (12 December 2026):</strong> first version: per-machine profile, hardware detection without torch, SAM 3 learning (linear fit, <code>max_ok_frames</code>, <code>oom_frames</code>, cautious growth), class defaults, CLI <code>detect | show | reset | record</code>, installer step.</li>
+        </ul>
+
+        <div class="footer">
+            <p>Generated: December 12, 2026</p>
+            <p>Part of <i>vailá</i> - Multimodal Toolbox</p>
+            <p><a href="https://github.com/vaila-multimodaltoolbox/vaila">GitHub Repository</a></p>
+            <p>Contact: paulosantiago@usp.br</p>
+        </div>
+    </div>
+</body>
+</html>

@@ -29,6 +29,7 @@
     <strong>Runtime:</strong> NVIDIA CUDA required; SAM 3 and SAM 3D Body optional stacks.
     <p><strong>Retomada:</strong> use <code>--resume RUN_DIR -i INPUT_DIR</code>; vídeos já concluídos são pulados. Sem <code>--resume</code>, repetir o mesmo <code>-i</code>/<code>-o</code> já retoma sozinho (auto-resume); use <code>--fresh</code> para forçar pasta nova.</p>
     <p><strong>Batch recursivo:</strong> <code>--recursive/-r</code> com <code>--depth/-d N</code> percorre <code>-i</code> procurando subpastas com vídeos crus, pulando pastas já processadas e nunca descendo em uma saída <code>processed_sam3dinov3_*</code>/<code>*_visualized_id_N</code> já gerada.</p>
+    <p><strong>GPU profile (SAM3 stage):</strong> the SAM 3 stage plans its VRAM and chunk size with the per-machine profile (<code>~/.vaila/gpu_profile.json</code>); the first line of the stage shows <code>[SAM3 GPU] ... profile=learned|class-default</code>. See <a href="gpu_profile.html">gpu_profile</a> and <a href="vaila_sam.html">vaila_sam</a>. Only the RTX 4090 was measured; other cards use extrapolated defaults until the machine learns.</p>
   </div>
 
   <h2>What this pipeline does</h2>
