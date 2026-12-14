@@ -3,14 +3,14 @@
 ## Module information
 
 - **Category:** Markerless 2D / Meta (Facebook)
-- **Version:** 0.4.5
-- **Updated:** 2026-09-24
+- **Version:** 0.4.19
+- **Updated:** 2026-12-14
 - **GUI:** Frame B → **Markerless 2D** → **SAM3+Sapiens2**
 - **CLI:** Yes
 - **Retomada:** `--resume /caminho/processed_sam3sapiens2_...` reaproveita somente vídeos e resultados SAM com cobertura completa comprovada; informe também `-i` com a pasta original. Sem `--resume`, uma execução repetida com o mesmo `-i`/`-o` já retoma sozinha o `processed_sam3sapiens2_*` correspondente (auto-resume); use `--fresh` para forçar uma pasta nova.
 - **Batch recursivo:** `--recursive/-r` com `--depth/-d N` percorre `-i` procurando subpastas com vídeos crus, pulando pastas já processadas e nunca descendo em uma saída `processed_sam3sapiens2_*`/`*_visualized_id_N` já gerada.
 - **Selected-ID rerender:** after a run, use [sam3sapiens2_visualize](sam3sapiens2_visualize.md) (GUI **SAM3+Sapiens2 Visualize ID**, or CLI `--id` / interactive prompt). Overlay matches SAM3 contour + Sapiens2 left/right skeleton colors.
-- **GPU profile (SAM3 stage):** the SAM 3 stage plans its VRAM and chunk size with the per-machine profile (`~/.vaila/gpu_profile.json`); the first line of the stage shows `[SAM3 GPU] ... profile=learned|class-default`. See [gpu_profile](gpu_profile.md) and [vaila_sam](vaila_sam.md). Only the RTX 4090 was measured; other cards use extrapolated defaults until the machine learns.
+- **GPU profile (SAM3 stage):** the SAM 3 stage plans its VRAM and chunk size with the per-machine profile (`~/.vaila/gpu_profile.json`); the first line of the stage shows `[SAM3 GPU] ... profile=learned|class-default`. See [gpu_profile](gpu_profile.md) and [vaila_sam](vaila_sam.md). Only the RTX 4090 was measured; other cards use extrapolated defaults until the machine learns. Supported GPUs and their validation status: [GPU support matrix](gpu_guide.md#gpu-support-matrix).
 
 ## What this pipeline changes
 

@@ -49,7 +49,7 @@
             <p><strong>Category:</strong> Utils</p>
             <p><strong>File:</strong> vaila/gpu_profile.py</p>
             <p><strong>Version:</strong> 0.4.19</p>
-            <p><strong>Updated:</strong> 12 December 2026</p>
+            <p><strong>Updated:</strong> 14 December 2026</p>
             <p><strong>Authors:</strong> Paulo Santiago</p>
             <p><strong>GUI Interface:</strong> No (used by the installers and by <a href="vaila_sam.html">vaila_sam</a>)</p>
             <p><strong>CLI Interface:</strong> Yes (<code>python -m vaila.gpu_profile ...</code>)</p>
@@ -67,7 +67,7 @@
 
         <h2>How it works</h2>
         <ol>
-            <li><strong>Detection.</strong> The installers call <code>python -m vaila.gpu_profile detect --write</code>. Detection reads <code>nvidia-smi</code> (no CUDA context, so it is safe while another job is using the GPU) and the torch version from the package metadata; torch itself is imported only as a last resort when <code>nvidia-smi</code> is missing. With no GPU it prints <code>no CUDA GPU detected; CPU defaults will be used</code> and the tools keep their defaults.</li>
+            <li><strong>Detection.</strong> The installers and the <strong>GPU Test</strong> button (<code>gputest.py</code>, also from the CLI; skip it with <code>--no-save-profile</code>) call <code>python -m vaila.gpu_profile detect --write</code>. Detection reads <code>nvidia-smi</code> (no CUDA context, so it is safe while another job is using the GPU) and the torch version from the package metadata; torch itself is imported only as a last resort when <code>nvidia-smi</code> is missing. With no GPU it prints <code>no CUDA GPU detected; CPU defaults will be used</code> and the tools keep their defaults.</li>
             <li><strong>Learning.</strong> After each SAM 3 video, <i>vailá</i> reads <code>sam3_vram_calibration.json</code> (peaks and OOMs per chunk) and updates the entry of this machine: a linear fit <code>peak = fixed + slope × frames</code>, the largest chunk that finished without OOM (<code>max_ok_frames</code>) and the smallest chunk that ran out of memory (<code>oom_frames</code>). A run that died with OOM is recorded as failed.</li>
             <li><strong>Recommendation.</strong> <code>recommend_sam3</code> returns the limit of the fit, the largest chunk proven (<code>max_ok_frames</code>), the smallest chunk that ran out of memory (<code>oom_frames</code>) and a cautious <code>next_probe</code> (at most 1.25× the largest chunk proven). The SAM 3 planner in <a href="vaila_sam.html">vaila_sam</a> then chooses:
                 <ul>
@@ -81,7 +81,7 @@
         </ol>
 
         <div class="warning-box">
-            <strong>What is measured and what is not.</strong> Only the RTX 4090 was measured (see <a href="vaila_sam.html#vram-plan">vaila_sam</a>). On it, five runs of the same 400-frame 1080p clip went from chunk 217 (class default) to 264, to 400 and to a single pass, with peaks of 10.76, 11.99 and 15.54 GiB and about the same time (145–153 s, no OOM); that is one machine and one video, not a guarantee for others, and the single pass was measured only on that clip. The SAM 3 defaults for 8, 12, 16 and 32 GiB cards (RTX 3090 and 5090 included) are <strong>extrapolations</strong> until the machine learns its own limits. The YOLO and Sapiens2 batch sizes returned by <code>recommend_batch</code> are <strong>only defaults per VRAM class, not measured</strong>. Any statement that one card is faster than another is an estimate.
+            <strong>What is measured and what is not.</strong> Only the RTX 4090 was measured (see <a href="vaila_sam.html#vram-plan">vaila_sam</a>). On it, five runs of the same 400-frame 1080p clip went from chunk 217 (class default) to 264, to 400 and to a single pass, with peaks of 10.76, 11.99 and 15.54 GiB and about the same time (145–153 s, no OOM); that is one machine and one video, not a guarantee for others, and the single pass was measured only on that clip. The SAM 3 defaults for 8, 12, 16 and 32 GiB cards (RTX 3090 and 5090 included) are <strong>extrapolations</strong> until the machine learns its own limits. The YOLO and Sapiens2 batch sizes returned by <code>recommend_batch</code> are <strong>only defaults per VRAM class, not measured</strong>. Any statement that one card is faster than another is an estimate. Per-card status: <a href="gpu_guide.html#gpu-support-matrix">GPU support matrix</a>.
         </div>
 
         <h2>Where the file is</h2>

@@ -1,7 +1,7 @@
 """Tests for GPU, PyTorch, CUDA, and AI Stack diagnostics (vaila/gputest.py).
 
-Update Date: 24 August 2026
-Version: 0.3.113
+Update Date: 14 December 2026
+Version: 0.4.19
 """
 
 from __future__ import annotations
@@ -99,3 +99,109 @@ def test_vaila_app_has_gpu_test_handler() -> None:
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     assert hasattr(module.Vaila, "run_gpu_test")
+
+
+# --------------------------------------------------------------------------- machine profile
+CHECKS = (
+    "check_pytorch_and_cuda",
+    "check_markerless2d_yolo26",
+    "check_yolov26track",
+    "check_sam3sapiens2",
+    "check_sam3dinov3",
+)
+
+
+@pytest.fixture
+def fast_checks(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Replace the five (slow, hardware dependent) checks by instant fakes."""
+    for name in CHECKS:
+        monkeypatch.setattr(
+            gputest,
+            name,
+            lambda n=name: gputest.DiagnosticResult(n, n + ".py", "OK", "fake", ["d"]),
+        )
+
+
+def _profile_machines(path) -> dict:
+    import json
+
+    return json.loads(path.read_text(encoding="utf-8"))["machines"]
+
+
+def test_gpu_test_saves_the_machine_profile(
+    fast_checks: None, _isolate_gpu_profile, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert not _isolate_gpu_profile.exists()
+    results = gputest.run_gpu_diagnostics(verbose=True)
+    assert len(results) == 5
+    machines = _profile_machines(_isolate_gpu_profile)
+    assert len(machines) == 1
+    (entry,) = machines.values()
+    assert "hardware" in entry and entry["hardware"]
+    assert "Machine profile saved" in capsys.readouterr().out
+
+
+def test_gpu_test_profile_is_idempotent(fast_checks: None, _isolate_gpu_profile) -> None:
+    gputest.run_gpu_diagnostics(verbose=False)
+    first = _isolate_gpu_profile.read_text(encoding="utf-8")
+    gputest.run_gpu_diagnostics(verbose=False)
+    assert _isolate_gpu_profile.read_text(encoding="utf-8") == first
+
+
+def test_gpu_test_keeps_what_sam3_already_learned(fast_checks: None, _isolate_gpu_profile) -> None:
+    """The GPU Test only refreshes the hardware; it must not erase the learned SAM 3 data."""
+    import json
+
+    gputest.run_gpu_diagnostics(verbose=False)
+    data = json.loads(_isolate_gpu_profile.read_text(encoding="utf-8"))
+    key = next(iter(data["machines"]))
+    data["machines"][key].setdefault("tasks", {})["sam3"] = {"max_ok_frames": 217}
+    _isolate_gpu_profile.write_text(json.dumps(data), encoding="utf-8")
+    gputest.run_gpu_diagnostics(verbose=False)
+    after = json.loads(_isolate_gpu_profile.read_text(encoding="utf-8"))
+    assert after["machines"][key]["tasks"]["sam3"] == {"max_ok_frames": 217}
+
+
+def test_gpu_test_can_skip_the_profile(fast_checks: None, _isolate_gpu_profile) -> None:
+    gputest.run_gpu_diagnostics(verbose=False, save_profile=False)
+    assert not _isolate_gpu_profile.exists()
+
+
+def test_gpu_test_respects_profile_off(
+    fast_checks: None,
+    _isolate_gpu_profile,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("VAILA_GPU_PROFILE", "off")
+    assert gputest.save_machine_profile() is None
+    gputest.run_gpu_diagnostics(verbose=True)
+    assert not _isolate_gpu_profile.exists()
+    assert not (tmp_path / "off").exists()
+    assert "not saved" in capsys.readouterr().out
+
+
+def test_gpu_test_never_fails_when_the_profile_cannot_be_written(
+    fast_checks: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from vaila import gpu_profile
+
+    def boom(*_a, **_k):
+        raise OSError("read-only home")
+
+    monkeypatch.setattr(gpu_profile, "record_detection", boom)
+    assert gputest.save_machine_profile() is None
+    assert len(gputest.run_gpu_diagnostics(verbose=False)) == 5
+
+
+def test_gpu_test_cli_flag_no_save_profile(
+    fast_checks: None, _isolate_gpu_profile, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("sys.argv", ["gputest.py", "--quiet", "--no-save-profile"])
+    gputest.main()
+    assert not _isolate_gpu_profile.exists()
+    monkeypatch.setattr("sys.argv", ["gputest.py", "--quiet"])
+    gputest.main()
+    assert _isolate_gpu_profile.exists()

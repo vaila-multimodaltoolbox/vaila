@@ -5,7 +5,7 @@
 - **Category:** Multimodal Analysis / Video Segmentation
 - **File:** `vaila/vaila_sam.py`
 - **Version:** 0.4.19
-- **Updated:** 12 December 2026
+- **Updated:** 14 December 2026
 - **Authors:** Paulo Santiago, Sergio Barroso, Felipe Dias, Lennin Abrão
 - **GUI Interface:** Yes (Tkinter batch dialog when no CLI args)
 - **CLI Interface:** Yes (`-i`, `-o`, `-t`, ...)
@@ -586,7 +586,7 @@ SAM 3 loads **all session frames** onto the GPU (each as a 1008×1008 fp16 image
 - **A bigger chunk does not speed anything up.** Fewer chunks means fewer boundaries where IDs must be re-linked, but the time per frame did not change measurably between 32 and 128 frames, nor in the five-run sequence below.
 - The estimator is `safe_frames = (free VRAM − model 3.4 − activations 1.5 − headroom 1.5 GiB) / per-frame cost`, capped by a ceiling per GPU class; chunks use 85 % of that on GPUs with 16 GiB or more (GPUs below 16 GiB keep a cap of 48 frames). The earlier guess of 70 MiB of tracker state per frame (from one RTX 5090 log) was 2.9× too high.
 - **Chunks from the start.** When the clip has more frames than `safe_frames` (and no `--max-frames` was given), the coordinator goes straight to chunks and prints `[SAM3] path=chunked(auto) frames=N chunk=C`. `--no-auto-chunk` restores the old single pass. The single pass has been measured only on one 400-frame 1080p clip.
-- **Only one GPU model was measured.** Values for 8, 12, 16 and 32 GiB cards (RTX 3090 and 5090 included) are **extrapolations** from the 4090 numbers until the machine learns its own limits. Any statement that a given card is faster is an estimate, not a measurement.
+- **Only one GPU model was measured.** Values for 8, 12, 16 and 32 GiB cards (RTX 3090 and 5090 included) are **extrapolations** from the 4090 numbers until the machine learns its own limits. Any statement that a given card is faster is an estimate, not a measurement. Per-card status and predicted values: [GPU support matrix](gpu_guide.md#gpu-support-matrix).
 
 **Learned machine profile.** After each video *vailá* records the measured chunks and OOMs in `~/.vaila/gpu_profile.json` (module [gpu_profile](gpu_profile.md)). The rule for the next automatic chunk, in order:
 

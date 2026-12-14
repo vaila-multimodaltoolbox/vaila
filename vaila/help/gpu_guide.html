@@ -142,11 +142,79 @@
 <body>
 
     <h1>Dynamic Hardware Optimization & GPU Diagnostics</h1>
-    <p><em>Version: 0.4.19 · Updated: 06 December 2026</em></p>
+    <p><em>Version: 0.4.19 · Updated: 14 December 2026</em></p>
 
     <p><span class="vaila-brand">vailá</span> is designed to adapt intelligently to the hardware it runs on. Whether you
         are using a high-end workstation with an RTX 4090 or a sleek laptop with limited graphic memory, the toolbox
         automatically configures itself for the best possible performance.</p>
+
+    <h2 id="gpu-support-matrix">GPU support matrix</h2>
+    <p>Which GPU runs what, and how far each one has been validated. Only the RTX 4090 row is measured; every other value is a prediction and is labelled as such.</p>
+
+    <table class="profile-table">
+        <thead>
+            <tr>
+                <th>GPU</th>
+                <th>VRAM</th>
+                <th>Status</th>
+                <th>SAM 3 video / 3D (CUDA)</th>
+                <th>YOLO / MediaPipe</th>
+            </tr>
+        </thead>
+        <tbody>
+            <tr>
+                <td>RTX 4090</td>
+                <td>24 GiB</td>
+                <td><strong>Measured</strong> (2026-12-12, 400-frame 1080p clip, about 4 people)</td>
+                <td>chunk 217 frames, peak 10.76 GiB, about 0.36 s/frame</td>
+                <td>CUDA + TensorRT</td>
+            </tr>
+            <tr>
+                <td>RTX 3090</td>
+                <td>24 GiB</td>
+                <td>Supported, <strong>not yet measured</strong></td>
+                <td>predicted like the 4090 (chunk about 217, peak about 10.9 GiB); expected to be slower</td>
+                <td>CUDA + TensorRT</td>
+            </tr>
+            <tr>
+                <td>RTX 5090</td>
+                <td>32 GiB</td>
+                <td>Supported, <strong>not yet measured</strong></td>
+                <td>predicted chunk about 340 frames, peak about 14.4 GiB; needs driver 580+ and the <code>cuda</code> group (CUDA 13.0, sm_120)</td>
+                <td>CUDA + TensorRT</td>
+            </tr>
+            <tr>
+                <td>RTX 5050 laptop</td>
+                <td>8 GiB</td>
+                <td><strong>To be validated</strong></td>
+                <td>predicted chunks of about 20 frames (floor 16), peak about 5.4 GiB with ~7 GiB free; slower, and close to the limit if the desktop uses more VRAM</td>
+                <td>CUDA + TensorRT (profile HIGH)</td>
+            </tr>
+            <tr>
+                <td>Apple Silicon (macOS)</td>
+                <td>unified</td>
+                <td>Supported without CUDA</td>
+                <td><strong>does not run</strong> (SAM 3, Sapiens2 and SAM 3D Body need CUDA)</td>
+                <td>YOLO on Metal/MPS; MediaPipe on CPU</td>
+            </tr>
+            <tr>
+                <td>AMD / Intel GPU</td>
+                <td>any</td>
+                <td>CPU only</td>
+                <td><strong>does not run</strong></td>
+                <td>CPU (AMD ROCm only if you install the ROCm PyTorch yourself; <i>vailá</i> does not ship a ROCm group)</td>
+            </tr>
+        </tbody>
+    </table>
+
+    <p>Notes:</p>
+    <ul>
+        <li><strong>Predicted values</strong> come from the SAM 3 VRAM estimator (per frame about 5.8 MiB of images + about 24 MiB of tracker state; fixed part about 4.8 GiB). They are replaced by what the machine proves: the first line of a SAM 3 run shows <code>[SAM3 GPU]</code> and <code>path=...</code>, and <code>[SAM3 profile] learned:</code> appears after runs. The per-machine profile lives in <code>~/.vaila/gpu_profile.json</code> (see <a href="gpu_profile.html">gpu_profile</a>).</li>
+        <li><strong>RTX 50xx (sm_120)</strong> needs the CUDA 13.0 wheels: driver 580+ and <code>uv sync --no-group cpu --group cuda</code>. With an older driver use <code>--group cuda129</code>, where torchvision has no sm_120 kernels and YOLO NMS fails.</li>
+        <li><strong>TensorRT engines are NVIDIA only.</strong> The first export takes a few minutes (2 to 10, depending on the hardware) and is cached. <code>HardwareManager</code> picks a TensorRT profile by VRAM: ULTRA &gt; 20 GiB (workspace 8 GiB, FP16), HIGH 7-20 GiB (2 GiB, FP16), LITE &lt; 7 GiB or CPU (512 MiB, FP32); see <a href="#how-hardware-profiles-work">How Hardware Profiles Work</a>.</li>
+        <li><strong>Sapiens2 1B</strong> is documented for 24 GiB. Smaller checkpoints (<code>--model 0.4b</code> / <code>0.8b</code>) exist for less VRAM and have not been measured on 8 GiB.</li>
+        <li><strong>Laptops with hybrid graphics:</strong> make sure the NVIDIA GPU is the one PyTorch sees (<code>nvidia-smi</code>, <strong>GPU Test</strong> button).</li>
+    </ul>
 
     <h2>🔍 GPU & AI Stack Diagnostics (GPU Test)</h2>
     <p>vailá includes a built-in diagnostic test suite to verify whether PyTorch, CUDA, and model pipelines are operational.</p>
@@ -161,6 +229,7 @@
             <pre><code>uv run --no-sync python vaila/gputest.py --gui</code></pre>
         </li>
     </ul>
+    <p><strong>Machine profile.</strong> Every GPU Test run (button or CLI) also stores this machine's hardware (GPU, VRAM, driver, torch) in <code>~/.vaila/gpu_profile.json</code>, the same file the installers write and the SAM 3 runs learn from (see <a href="gpu_profile.html">gpu_profile</a>). It only reads <code>nvidia-smi</code>, never touches what SAM 3 already learned, and prints <code>Machine profile saved: &lt;path&gt;</code>. To skip it, use <code>--no-save-profile</code> or <code>VAILA_GPU_PROFILE=off</code>.</p>
 
     <h3>Tested Scripts & AI Models</h3>
     <div class="card">
@@ -175,7 +244,7 @@
 
     <h2>🛠️ Common Fixes & Setup Commands</h2>
     <div class="card">
-        <h3>1. Switch Hardware Template (Linux / Windows CUDA)</h3>
+        <h3>1. Choose the PyTorch Backend (Linux / Windows CUDA)</h3>
         <p>PyTorch CUDA wheels are selected by <strong>uv dependency group</strong> (one portable
         <code>pyproject.toml</code> / <code>uv.lock</code>):</p>
         <table class="profile-table">
@@ -258,7 +327,7 @@ bash bin/setup_fifa_sam3d.sh   # SAM 3D Body → vaila/models/sam-3d-dinov3/
 uv run --no-sync vaila/vaila_sapiens.py --download-weights --model 1b</code></pre>
     </div>
 
-    <h2>How Hardware Profiles Work</h2>
+    <h2 id="how-hardware-profiles-work">How Hardware Profiles Work</h2>
     <p>The built-in <strong>HardwareManager</strong> scans your system at startup to detect OS, GPU Model and VRAM.</p>
     <p>Based on this scan, it assigns one of three performance profiles:</p>
 
@@ -275,7 +344,7 @@ uv run --no-sync vaila/vaila_sapiens.py --download-weights --model 1b</code></pr
             <tr>
                 <td><strong>ULTRA</strong></td>
                 <td>&gt; 20GB VRAM</td>
-                <td>High-end cards (RTX 4090, RTX 3090, RTX 6000)</td>
+                <td>High-end cards (RTX 5090, RTX 4090, RTX 3090, RTX 6000)</td>
                 <td><strong>FP16</strong> Precision, <strong>8GB</strong> Workspace. Maximum speed.</td>
             </tr>
             <tr>
@@ -301,7 +370,7 @@ uv run --no-sync vaila/vaila_sapiens.py --download-weights --model 1b</code></pr
             <li>Run the <strong>GPU Test</strong> button in the <code>vaila.py</code> footer or run
                 <code>uv run --no-sync python vaila/gputest.py</code>.</li>
             <li>Ensure you have the latest <strong>NVIDIA Drivers</strong> installed (<code>nvidia-smi</code>).</li>
-            <li>Ensure you activated the CUDA template
+            <li>Ensure the CUDA dependency group is installed
                 (<code>bash bin/setup_pyproject.sh --target=cuda --extras=sam,fifa,sapiens --yes</code>).</li>
         </ol>
 

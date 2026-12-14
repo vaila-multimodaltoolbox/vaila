@@ -6,7 +6,7 @@ Author: Paulo Roberto Pereira Santiago
 Email: paulosantiago@usp.br
 GitHub: https://github.com/vaila-multimodaltoolbox/vaila
 Creation Date: 07 October 2024
-Update Date: 12 December 2026
+Update Date: 14 December 2026
 Version: 0.4.19
 
 Example of usage:
@@ -99,8 +99,12 @@ def _sam3_install_instructions() -> str:
         "CLI help / examples:\n"
         "  uv run --no-sync vaila/vaila_sam.py --open-help\n"
         "  uv run --no-sync vaila/vaila_sam.py --print-examples\n\n"
-        "Runtime note: SAM 3 video requires NVIDIA CUDA. CPU and macOS Metal/MPS are "
-        "not supported for this integration.\n"
+        "Runtime note: SAM 3 video requires NVIDIA CUDA. CPU, macOS Metal/MPS, AMD and "
+        "Intel GPUs are not supported for this integration.\n"
+        "VRAM: RTX 4090 (24 GiB) measured; RTX 3090 and RTX 5090 supported, not yet "
+        "measured; 8 GiB laptops run in small chunks (to be validated). RTX 50xx needs "
+        "driver 580+ and the `cuda` group (CUDA 13.0).\n"
+        "See vaila/help/gpu_guide.md (GPU support matrix).\n"
         "See also: AGENTS.md - Hybrid CPU vs NVIDIA workstation."
     )
 
@@ -127,7 +131,9 @@ def _sapiens_install_instructions() -> str:
         "CLI help / quick test:\n"
         "  uv run --no-sync vaila/vaila_sapiens.py --open-help\n"
         "  uv run --no-sync vaila/vaila_sapiens.py -i tests/markerless_2d_analysis/ -o /tmp/out --dry-run\n\n"
-        "Runtime note: Sapiens2 Pose requires NVIDIA CUDA. Default model is 1B (fits RTX 4090 24 GiB).\n"
+        "Runtime note: Sapiens2 Pose requires NVIDIA CUDA. Default model is 1B (measured on "
+        "RTX 4090 24 GiB; RTX 3090 and RTX 5090 expected to fit; not measured on 8 GiB, use "
+        "--model 0.4b or 0.8b there). See vaila/help/gpu_guide.md.\n"
         "License: Sapiens2 uses Meta's Sapiens2 License (not AGPL). See vaila/help/vaila_sapiens.md."
     )
 
@@ -358,7 +364,7 @@ if platform.system() == "Darwin":  # macOS
         pass
 
 text = r"""
-    vailá - 12.Dec.2026 v0.4.19 (Python 3.12.16)
+    vailá - 14.Dec.2026 v0.4.19 (Python 3.12.16)
                                              o
                                 _,  o |\  _,/
                           |  |_/ |  | |/ / |
@@ -478,7 +484,7 @@ class Vaila(tk.Tk):
 
         """
         super().__init__(className="vaila")
-        self.title("vailá - 12.Dec.2026 v0.4.19 (Python 3.12.16)")
+        self.title("vailá - 14.Dec.2026 v0.4.19 (Python 3.12.16)")
         self._main_canvas: tk.Canvas | None = None
         self._scrollable_frame: tk.Frame | None = None
         self._canvas_window_id: int | None = None
@@ -3879,6 +3885,7 @@ class Vaila(tk.Tk):
             "SAM 3 — requirements",
             "SAM 3 video needs:\n"
             "• NVIDIA GPU + CUDA on this machine\n"
+            "• VRAM: 24-32 GiB recommended; 8 GiB works in small chunks (see vaila/help/gpu_guide.md)\n"
             "• Hugging Face: accept the license for facebook/sam3, then in a terminal:\n"
             "    uv run --no-sync hf auth login\n"
             "  (same account that has access; use --force if the wrong user is cached)\n"
@@ -3921,6 +3928,7 @@ class Vaila(tk.Tk):
             "Sapiens2 Pose — requirements",
             "Sapiens2 Pose needs:\n"
             "• NVIDIA GPU + CUDA on this machine\n"
+            "• VRAM: 24-32 GiB recommended; 8 GiB works in small chunks (see vaila/help/gpu_guide.md)\n"
             "• Bootstrap: bash bin/setup_sapiens2.sh\n"
             "  (clones .local/third_party/sapiens2/ + downloads pose + DETR weights)\n"
             "• Optional: uv sync --extra sapiens\n\n"

@@ -23,7 +23,7 @@
 #                                                                                       #
 # Author: Prof. Dr. Paulo R. P. Santiago                                                #
 # Creation: 20 November 2025                                                            #
-# Update: 12 December 2026
+# Update: 14 December 2026
 # Version: 0.4.19
 # OS: macOS (Apple Silicon or Intel)                                                    #
 #########################################################################################

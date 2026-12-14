@@ -5,7 +5,7 @@
 - **Category:** Utils
 - **File:** `vaila/gpu_profile.py`
 - **Version:** 0.4.19
-- **Updated:** 12 December 2026
+- **Updated:** 14 December 2026
 - **Authors:** Paulo Santiago
 - **GUI Interface:** No (used by the installers and by [vaila_sam](vaila_sam.md))
 - **CLI Interface:** Yes (`python -m vaila.gpu_profile ...`)
@@ -19,7 +19,7 @@
 
 ### How it works
 
-1. **Detection.** The installers call `python -m vaila.gpu_profile detect --write`. Detection reads `nvidia-smi` (no CUDA context, so it is safe while another job is using the GPU) and the torch version from the package metadata; torch itself is imported only as a last resort when `nvidia-smi` is missing. With no GPU it prints `no CUDA GPU detected; CPU defaults will be used` and the tools keep their defaults.
+1. **Detection.** The installers and the **GPU Test** button (`gputest.py`, also from the CLI; skip it with `--no-save-profile`) call `python -m vaila.gpu_profile detect --write`. Detection reads `nvidia-smi` (no CUDA context, so it is safe while another job is using the GPU) and the torch version from the package metadata; torch itself is imported only as a last resort when `nvidia-smi` is missing. With no GPU it prints `no CUDA GPU detected; CPU defaults will be used` and the tools keep their defaults.
 2. **Learning.** After each SAM 3 video, *vailá* reads `sam3_vram_calibration.json` (peaks and OOMs per chunk) and updates the entry of this machine: a linear fit `peak = fixed + slope × frames`, the largest chunk that finished without OOM (`max_ok_frames`) and the smallest chunk that ran out of memory (`oom_frames`). A run that died with OOM is recorded as failed.
 3. **Recommendation.** `recommend_sam3` returns the limit of the fit, the largest chunk proven (`max_ok_frames`), the smallest chunk that ran out of memory (`oom_frames`) and a cautious `next_probe` (at most 1.25× the largest chunk proven). The SAM 3 planner in [vaila_sam](vaila_sam.md) then chooses:
    - **no linear fit and no known OOM:** `next_probe`, limited by the free VRAM and the clip length, so the profile keeps growing from run to run;
@@ -29,7 +29,7 @@
    - `--chunk-size`, `--chunked` and `--no-auto-chunk` always win. The first line of a SAM 3 run shows `profile=learned` or `profile=class-default`.
 4. **Nothing learned yet.** The machine falls back to a default per VRAM class (`<=8`, `12`, `16`, `24`, `32`, `48+` GiB).
 
-> **What is measured and what is not.** Only the RTX 4090 was measured (see [vaila_sam](vaila_sam.md#vram-plan-chunks-and-the-machine-profile)). On it, five runs of the same 400-frame 1080p clip went from chunk 217 (class default) to 264, to 400 and to a single pass, with peaks of 10.76, 11.99 and 15.54 GiB and about the same time (145–153 s, no OOM); that is one machine and one video, not a guarantee for others, and the single pass was measured only on that clip. The SAM 3 defaults for 8, 12, 16 and 32 GiB cards (RTX 3090 and 5090 included) are **extrapolations** until the machine learns its own limits. The YOLO and Sapiens2 batch sizes returned by `recommend_batch` are **only defaults per VRAM class, not measured**. Any statement that one card is faster than another is an estimate.
+> **What is measured and what is not.** Only the RTX 4090 was measured (see [vaila_sam](vaila_sam.md#vram-plan-chunks-and-the-machine-profile)). On it, five runs of the same 400-frame 1080p clip went from chunk 217 (class default) to 264, to 400 and to a single pass, with peaks of 10.76, 11.99 and 15.54 GiB and about the same time (145–153 s, no OOM); that is one machine and one video, not a guarantee for others, and the single pass was measured only on that clip. The SAM 3 defaults for 8, 12, 16 and 32 GiB cards (RTX 3090 and 5090 included) are **extrapolations** until the machine learns its own limits. The YOLO and Sapiens2 batch sizes returned by `recommend_batch` are **only defaults per VRAM class, not measured**. Any statement that one card is faster than another is an estimate. Per-card status: [GPU support matrix](gpu_guide.md#gpu-support-matrix).
 
 ## Where the file is
 
