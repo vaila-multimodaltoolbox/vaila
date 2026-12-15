@@ -853,3 +853,34 @@ def test_gpu_workers_flags_reach_worker_command(tmp_path):
     args = _build_parser().parse_args(["-i", str(tmp_path / "v.mp4"), "--gpu-workers", "auto"])
     cmd = build_worker_command(tmp_path / "v.mp4", tmp_path, tmp_path / "o", args, sam_dir=None)
     assert cmd[cmd.index("--gpu-workers") + 1] == "auto"
+
+
+def test_gui_relaunch_argv_parses_without_stray_script_path(tmp_path: Path) -> None:
+    """Regression: `--no-sync` shifted the script token and argparse saw it as positional."""
+    from vaila.sam3dinov3 import Sam3dGuiSettings, _build_parser, _format_gui_cli, _gui_launch_argv
+
+    settings = Sam3dGuiSettings(
+        input_path=tmp_path,
+        output_parent=tmp_path,
+        resume=None,
+        sam_results=None,
+        prompt="person",
+        device=0,
+        stride=1,
+        bbox_padding=0.12,
+        contour_margin=8,
+        max_persons=1,
+        inference_type="full",
+        use_mask=True,
+        save_overlay=True,
+        save_mesh=True,
+        focal_px=None,
+        weights_dir=None,
+    )
+    launch = _gui_launch_argv(_format_gui_cli(settings))
+    assert launch[1] == "-u"
+    assert launch[3] == "-i"
+    assert "vaila/sam3dinov3.py" not in launch
+    args = _build_parser().parse_args(launch[3:])  # SystemExit if anything is unrecognized
+    assert args.input == tmp_path
+    assert args.save_mesh is True

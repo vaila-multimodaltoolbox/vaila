@@ -6,7 +6,7 @@ Email: paulosantiago@usp.br
 GitHub: https://github.com/vaila-multimodaltoolbox/vaila
 
 Creation Date: 01 August 2026
-Update Date: 14 December 2026
+Update Date: 15 December 2026
 Version: 0.4.19
 
 Description:
@@ -2162,6 +2162,16 @@ def _build_dry_run_report(
 # --------------------------------------------------------------------------- #
 # GUI
 # --------------------------------------------------------------------------- #
+def _gui_launch_argv(cli: list[str]) -> list[str]:
+    """Turn the mirrored ``uv run ... vaila/sam3dinov3.py <args>`` into a real argv.
+
+    The prefix is dropped by locating the script token, so adding or removing uv
+    flags (e.g. ``--no-sync``) can never leak the script path into argparse.
+    """
+    script_idx = cli.index("vaila/sam3dinov3.py")
+    return [sys.executable, "-u", str(Path(__file__).resolve())] + cli[script_idx + 1 :]
+
+
 def _format_gui_cli(settings: Sam3dGuiSettings) -> list[str]:
     cmd = [
         "uv",
@@ -2505,7 +2515,7 @@ def run_sam3dinov3(existing_root: Any | None = None) -> None:
         return
     cli = _format_gui_cli(settings)
     print_gui_cli_mirror("vaila/sam3dinov3", cli)
-    launch = [sys.executable, "-u", str(Path(__file__).resolve())] + cli[5:]
+    launch = _gui_launch_argv(cli)
     gui_result = run_isolated_gpu_subprocess(launch, device=int(settings.device))
     raise SystemExit(gui_result.returncode)
 
