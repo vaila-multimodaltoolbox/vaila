@@ -162,3 +162,322 @@ def test_project_points_roundtrip_with_npz_style_h():
     pix = project_points(h, world)
     back = pixels_to_floor_xy(h_inv, pix)
     np.testing.assert_allclose(back, world, atol=1e-10)
+
+
+# --------------------------------------------------------------------------- #
+# Floor DLT2D (.dlt2d + .ref2d) mode: camera pose from H, stance anchoring
+# --------------------------------------------------------------------------- #
+def _synthetic_ground_scene(tmp_path: Path, *, mono_scale: float = 0.85, depth_mult: float = 1.6):
+    """Walker on a floor seen by a pitched/rolled camera; mono has wrong size/depth."""
+    focal, cx, cy = 1000.0, 960.0, 540.0
+    pitch, roll = np.radians(8.0), np.radians(2.0)
+    cam_c = np.array([0.5, -8.0, 1.4])
+    fwd = np.array([0.0, np.cos(pitch), -np.sin(pitch)])
+    right = np.array([np.cos(roll), 0.0, np.sin(roll)])
+    right -= fwd * (right @ fwd)
+    right /= np.linalg.norm(right)
+    down = np.cross(fwd, right)
+    r_cam = np.stack([right, down, fwd])  # world -> camera rows
+    k_mat = np.array([[focal, 0, cx], [0, focal, cy], [0, 0, 1.0]])
+
+    def to_cam(x_w):
+        return (np.atleast_2d(x_w) - cam_c) @ r_cam.T
+
+    def to_pix(x_w):
+        p = to_cam(x_w) @ k_mat.T
+        return p[:, :2] / p[:, 2:3]
+
+    # Floor calibration: 1.4 x 4 m rectangle, counter-clockwise seen from above.
+    ref = np.array([[0.0, 0.0], [1.4, 0.0], [1.4, 4.0], [0.0, 4.0]])
+    pix = to_pix(np.column_stack([ref, np.zeros(4)]))
+    a = np.zeros((8, 8))
+    b = np.zeros(8)
+    for i, ((x, y), (u, v)) in enumerate(zip(ref, pix, strict=True)):
+        a[2 * i] = [x, y, 1, 0, 0, 0, -x * u, -y * u]
+        a[2 * i + 1] = [0, 0, 0, x, y, 1, -x * v, -y * v]
+        b[2 * i], b[2 * i + 1] = u, v
+    coeffs = np.linalg.solve(a, b)
+    dlt = tmp_path / "floor.dlt2d"
+    pd.DataFrame(
+        [[0, *coeffs]], columns=["frame"] + [f"dlt_param_{i}" for i in range(1, 9)]
+    ).to_csv(dlt, index=False)
+    ref_df = pd.DataFrame(
+        [[0, *ref.reshape(-1)]], columns=["frame"] + [f"p{i}_{c}" for i in range(4) for c in "xy"]
+    )
+    ref_path = tmp_path / "floor.ref2d"
+    ref_df.to_csv(ref_path, index=False)
+
+    n_frames, fps = 360, 60.0
+    n_markers = 70
+    cycle, swing = 60, 20
+    step = 1.0
+    world = np.zeros((n_frames, n_markers, 3))
+    heel_h, toe_h = 0.04, 0.02
+
+    def foot_y(f, offset):
+        ph = (f + offset) % cycle
+        n_cycle = (f + offset) // cycle
+        y0 = 0.3 + step * 2 * n_cycle
+        if ph < cycle - swing:
+            return y0, 0.0
+        u = (ph - (cycle - swing)) / swing
+        return y0 + step * 2 * u, 0.12 * np.sin(np.pi * u)
+
+    for f in range(n_frames):
+        yl, zl = foot_y(f, 0)
+        yr, zr = foot_y(f, 30)
+        xl, xr = 0.55, 0.85
+        pel = np.array([0.70, 0.5 * (yl + yr), 0.95])
+        world[f, :] = pel
+        world[f, 0] = pel + [0, 0, 0.72]
+        world[f, 1] = pel + [-0.03, 0, 0.70]
+        world[f, 2] = pel + [0.03, 0, 0.70]
+        world[f, 9] = pel + [-0.1, 0, 0]
+        world[f, 10] = pel + [0.1, 0, 0]
+        for mi, (x, y, z, dy) in {
+            13: (xl, yl, zl + 0.08, 0.0),
+            14: (xr, yr, zr + 0.08, 0.0),
+            17: (xl, yl, zl + heel_h, -0.03),
+            20: (xr, yr, zr + heel_h, -0.03),
+            15: (xl - 0.03, yl, zl + toe_h, 0.2),
+            16: (xl + 0.03, yl, zl + toe_h, 0.2),
+            18: (xr - 0.03, yr, zr + toe_h, 0.2),
+            19: (xr + 0.03, yr, zr + toe_h, 0.2),
+        }.items():
+            world[f, mi] = [x, y + dy, z]
+    cam = np.stack([to_cam(world[f]) for f in range(n_frames)])
+    pel_cam = cam[:, [9, 10], :].mean(axis=1, keepdims=True)
+    mono = mono_scale * (cam - pel_cam) + pel_cam * np.array([1.0, 1.0, depth_mult])
+    uv = np.stack([to_pix(world[f]) for f in range(n_frames)])
+
+    frames = np.arange(n_frames)
+    mono_path, pix_path = tmp_path / "toy_mhr70_rec3d.csv", tmp_path / "toy_markers.csv"
+    h3 = ["frame"] + [f"p{m}_{a}" for m in range(n_markers) for a in "xyz"]
+    h2 = ["frame"] + [f"p{m}_{a}" for m in range(n_markers) for a in "xy"]
+    pd.DataFrame(np.column_stack([frames, mono.reshape(n_frames, -1)]), columns=h3).to_csv(
+        mono_path, index=False
+    )
+    pd.DataFrame(np.column_stack([frames, uv.reshape(n_frames, -1)]), columns=h2).to_csv(
+        pix_path, index=False
+    )
+    return {
+        "mono": mono_path,
+        "pix": pix_path,
+        "dlt": dlt,
+        "ref": ref_path,
+        "world": world,
+        "focal": focal,
+        "r_cam": r_cam,
+        "fps": fps,
+        "size": (1920, 1080),
+        "mono_scale": mono_scale,
+    }
+
+
+def test_dlt2d_homography_reproduces_ref2d(tmp_path: Path):
+    from vaila.monocular_planar_align import (
+        load_dlt2d_file,
+        planar_homography_from_dlt2d,
+        read_ref2d_points,
+    )
+
+    scene = _synthetic_ground_scene(tmp_path)
+    _, coeffs = load_dlt2d_file(scene["dlt"])
+    h = planar_homography_from_dlt2d(coeffs[0])
+    world = read_ref2d_points(scene["ref"])
+    assert world.shape == (4, 2)
+    back = project_points(np.linalg.inv(h), project_points(h, world))
+    np.testing.assert_allclose(back, world, atol=1e-8)
+
+
+def test_camera_pose_from_plane_homography_recovers_vertical_and_focal(tmp_path: Path):
+    from vaila.monocular_planar_align import (
+        camera_pose_from_plane_homography,
+        estimate_focal_from_homography,
+        load_dlt2d_file,
+        planar_homography_from_dlt2d,
+    )
+
+    scene = _synthetic_ground_scene(tmp_path)
+    _, coeffs = load_dlt2d_file(scene["dlt"])
+    h = planar_homography_from_dlt2d(coeffs[0])
+    f_est, cost = estimate_focal_from_homography(h, 960.0, 540.0)
+    assert cost < 1e-3
+    assert f_est == pytest.approx(scene["focal"], rel=0.02)
+    pose = camera_pose_from_plane_homography(h, scene["focal"], 960.0, 540.0)
+    up_true = scene["r_cam"][:, 2]  # world Z (0,0,1) expressed in camera axes
+    cosang = float(np.clip(pose["R_wc"][:, 2] @ up_true, -1, 1))
+    assert np.degrees(np.arccos(cosang)) < 0.5
+    assert pose["camera_height_m"] == pytest.approx(1.4, abs=0.03)
+
+
+def test_camera_pose_rejects_mirrored_calibration(tmp_path: Path):
+    from vaila.monocular_planar_align import (
+        camera_pose_from_plane_homography,
+        planar_homography_from_dlt2d,
+    )
+
+    scene = _synthetic_ground_scene(tmp_path)
+    _, coeffs = __import__("vaila.monocular_planar_align", fromlist=["x"]).load_dlt2d_file(
+        scene["dlt"]
+    )
+    h = planar_homography_from_dlt2d(coeffs[0]) @ np.diag([1.0, -1.0, 1.0])  # Y mirrored
+    with pytest.raises(ValueError, match="clockwise"):
+        camera_pose_from_plane_homography(h, scene["focal"], 960.0, 540.0)
+
+
+def test_ground_plane_alignment_corrects_depth_and_mediolateral(tmp_path: Path):
+    scene = _synthetic_ground_scene(tmp_path)
+    result = align_monocular_to_planar_world(
+        scene["mono"],
+        scene["dlt"],
+        tmp_path / "out",
+        pixels_path=scene["pix"],
+        point_rate=scene["fps"],
+        smooth_hz=0.0,
+        export_mesh="none",
+        expected_height_m=float(np.median(scene["world"][:, 9, 2]) + 0.70) / 0.93,
+        ground_options={
+            "ref2d_path": scene["ref"],
+            "image_size": scene["size"],
+            "focal_source": "homography",
+        },
+        gui=False,
+    )
+    assert result is not None
+    out_dir, base = result
+    df = pd.read_csv(Path(out_dir) / f"{base}.csv")
+    truth = scene["world"]
+    got = df.to_numpy()[:, 1:].reshape(len(df), -1, 3)
+    pel_got = got[:, [9, 10], :].mean(axis=1)
+    pel_true = truth[:, [9, 10], :].mean(axis=1)
+    # ML (X), AP (Y) and vertical (Z) of the pelvis, all frames incl. swing.
+    assert float(np.abs(pel_got[:, 0] - pel_true[:, 0]).mean()) < 0.03
+    assert float(np.abs(pel_got[:, 1] - pel_true[:, 1]).mean()) < 0.08
+    assert float(np.abs(pel_got[:, 2] - pel_true[:, 2]).mean()) < 0.05
+    # Global scale recovers the planted mono size error.
+    al = pd.read_csv(Path(out_dir) / f"{base}_alignment.csv")
+    assert float(al["scale"].mean()) == pytest.approx(1.0 / scene["mono_scale"], rel=0.06)
+    # A swing foot must not be dragged to the floor by parallax.
+    assert float(got[:, 13, 2].max()) > 0.08
+
+
+def _run_ground(scene, tmp_path, expected_height_m=None, **kwargs):
+    return align_monocular_to_planar_world(
+        scene["mono"],
+        scene["dlt"],
+        tmp_path / "out",
+        pixels_path=scene["pix"],
+        point_rate=scene["fps"],
+        smooth_hz=0.0,
+        export_mesh="none",
+        expected_height_m=expected_height_m,
+        ground_options={"image_size": scene["size"], "focal_source": "homography"},
+        gui=False,
+        **kwargs,
+    )
+
+
+def test_ground_plane_uses_sibling_ref2d_and_accepts_ref2d_in_ref3d_slot(tmp_path: Path, capsys):
+    scene = _synthetic_ground_scene(tmp_path)
+    # floor.ref2d sits next to floor.dlt2d: auto-detected without any ref argument.
+    assert _run_ground(scene, tmp_path) is not None
+    assert "floor.ref2d" in capsys.readouterr().out
+    # A .ref2d handed over as ref3d_path is treated as the floor reference.
+    assert _run_ground(scene, tmp_path, ref3d_path=scene["ref"]) is not None
+
+
+def test_gui_asks_ref2d_not_ref3d_for_dlt2d(tmp_path: Path, monkeypatch):
+    import tkinter
+    from tkinter import filedialog, messagebox, simpledialog
+
+    import vaila.monocular_planar_align as mod
+
+    scene = _synthetic_ground_scene(tmp_path)
+    scene["ref"].rename(tmp_path / "other.ref2d")  # no sibling -> the GUI must ask for .ref2d
+    asked: list[str] = []
+    answers = {
+        "Monocular 3D": str(scene["mono"]),
+        "Same person": str(scene["pix"]),
+        "Planar homographies": str(scene["dlt"]),
+        "Floor .ref2d": str(tmp_path / "other.ref2d"),
+    }
+
+    def fake_open(**kw):
+        title = kw["title"]
+        asked.append(title)
+        return next((v for k, v in answers.items() if title.startswith(k)), "")
+
+    class _Root:
+        def withdraw(self):
+            pass
+
+        def destroy(self):
+            pass
+
+    monkeypatch.setattr(tkinter, "Tk", _Root)
+    monkeypatch.setattr(filedialog, "askopenfilename", fake_open)
+    monkeypatch.setattr(mod, "ask_output_directory", lambda *a, **k: str(tmp_path / "gui_out"))
+    float_titles: list[str] = []
+
+    def fake_float(title, prompt, **k):
+        float_titles.append(title)
+        return 1.7 if title.startswith("Subject height") else k.get("initialvalue")
+
+    monkeypatch.setattr(simpledialog, "askfloat", fake_float)
+    monkeypatch.setattr(messagebox, "showinfo", lambda *a, **k: None)
+    monkeypatch.setattr(messagebox, "askyesno", lambda *a, **k: False)
+    monkeypatch.setattr(filedialog, "askdirectory", lambda **k: "")
+    seen: dict = {}
+    monkeypatch.setattr(
+        mod, "align_monocular_to_planar_world", lambda *a, **k: seen.update(k) or ("x", "y")
+    )
+    assert mod.run_monocular_planar_align_gui() == ("x", "y")
+    assert not any("ref3d" in t for t in asked)
+    assert any(t.startswith("Floor .ref2d") for t in asked)
+    assert str(seen["ground_options"]["ref2d_path"]).endswith("other.ref2d")
+    assert seen["expected_height_m"] == pytest.approx(1.7)
+    assert float_titles[0].startswith("Subject height")  # asked before fps/smoothing
+
+
+def test_ground_plane_subject_height_sets_scale_via_eye_height(tmp_path: Path, capsys):
+    scene = _synthetic_ground_scene(tmp_path)
+    eye_true = float(np.median(scene["world"][:, 9, 2]) + 0.70)  # eyes 0.70 m above the pelvis
+    result = _run_ground(scene, tmp_path, expected_height_m=eye_true / 0.93)
+    assert result is not None
+    assert "subject height" in capsys.readouterr().out
+    out_dir, base = result
+    df = pd.read_csv(Path(out_dir) / f"{base}.csv")
+    eyes = df[["p2_z", "p3_z"]].to_numpy().mean(axis=1)  # markers 1, 2 (1-based p2, p3)
+    assert float(np.median(eyes)) == pytest.approx(eye_true, abs=0.03)
+    al = pd.read_csv(Path(out_dir) / f"{base}_alignment.csv")
+    assert float(al["scale"].mean()) == pytest.approx(1.0 / scene["mono_scale"], rel=0.05)
+    assert float(al["subject_height_m"].iloc[0]) == pytest.approx(eye_true / 0.93)
+
+
+def test_ground_plane_without_height_uses_native_scale(tmp_path: Path, capsys):
+    scene = _synthetic_ground_scene(tmp_path)
+    result = _run_ground(scene, tmp_path)
+    assert result is not None
+    out = capsys.readouterr().out
+    assert "No subject height given" in out
+    assert "monocular_planar_align v0.4.19" in out  # build banner
+    out_dir, base = result
+    al = pd.read_csv(Path(out_dir) / f"{base}_alignment.csv")
+    assert float(al["scale"].iloc[0]) == pytest.approx(1.0)
+    assert "native" in str(al["scale_source"].iloc[0])
+
+
+def test_ground_plane_wrong_height_warns_when_scales_disagree(tmp_path: Path, capsys):
+    scene = _synthetic_ground_scene(tmp_path)
+    assert _run_ground(scene, tmp_path, expected_height_m=3.0) is not None
+    assert "differ by" in capsys.readouterr().out
+
+
+def test_cli_subject_height_alias():
+    from vaila.monocular_planar_align import build_arg_parser
+
+    args = build_arg_parser().parse_args(["--subject-height-m", "1.7"])
+    assert args.expected_height_m == pytest.approx(1.7)
+    args = build_arg_parser().parse_args(["--expected-height-m", "1.6"])
+    assert args.expected_height_m == pytest.approx(1.6)

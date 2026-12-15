@@ -10,9 +10,9 @@ Please see AUTHORS for contributors.
 
 ================================================================================
 Author: Paulo Santiago
-Version: 0.4.5
+Version: 0.4.19
 Created: 16 September 2026
-Last Updated: 24 September 2026
+Last Updated: 15 December 2026
 
 ================================================================================
 Description
@@ -46,6 +46,19 @@ Pipeline
 5. Apply ``X_w = s R (X_cam - origin) + T`` to all markers (+ optional mesh).
 6. Smooth ``(R, T, log s)`` with zero-lag Butterworth (placement only).
 
+Ground plane from ``.dlt2d`` + ``.ref2d`` (no vertical reference)
+-----------------------------------------------------------------
+A floor DLT2D (4+ control points, metres) is enough:
+
+1. ``.dlt2d`` → H (world X,Y → pixel); ``.ref2d`` checks the reprojection.
+2. Camera pose from H + focal (homography-fitted focal by default, because the
+   SAM 3D Body default-FOV focal is usually wrong) → the floor normal is the
+   vertical, so the camera tilt is corrected (no "camera Y is up" assumption).
+3. Only feet in STANCE (low + slow) are mapped through H_inv: a raised foot
+   would project further along depth (parallax) and corrupt AP/ML.
+4. Rotation is fixed by the camera pose; only one global scale and a per-frame
+   translation are free (translation interpolated across swing).
+
 Usage
 -----
 GUI: Frame B → Markerless 3D → Monocular → Planar world
@@ -57,6 +70,12 @@ CLI::
         --pixels  id_00_markers_butterworth.csv \\
         --homographies processed_planar_geom_.../homographies.npz \\
         --fps 60 -o ./process_part5
+
+    # floor DLT2D instead of homographies.npz
+    uv run --no-sync python -m vaila.monocular_planar_align \\
+        --mono3d id_01_mhr70_rec3d.csv --pixels id_01_markers.csv \\
+        --dlt2d calib/x_markers_1_line.dlt2d --ref2d calib/x_markers_1_line.ref2d \\
+        --fps 59.94 -o ./out
 
 License: AGPL-3.0
 """
@@ -234,10 +253,8 @@ def solve_planar_similarity(
         src_up = (r_up @ src.T).T
         if fixed_scale is not None and fixed_scale > 1e-9:
             s, r2, t2 = _similarity_2d_fixed_scale(src_up[:, :2], tgt[:, :2], fixed_scale)
-            path = "planar_2d_fixed_s"
         else:
             s, r2, t2 = _similarity_2d(src_up[:, :2], tgt[:, :2])
-            path = "planar_2d"
         r_yaw = np.eye(3)
         r_yaw[:2, :2] = r2
         r_mat = r_yaw @ r_up
@@ -246,50 +263,6 @@ def solve_planar_similarity(
             [t2[0], t2[1], float(np.nanmean(tgt[:, 2]) - np.nanmean(src_aligned_z))],
             dtype=np.float64,
         )
-        # #region agent log
-        try:
-            import json as _json
-            import time as _time
-
-            _span_src = (
-                float(np.linalg.norm(src_up[0, :2] - src_up[1, :2]))
-                if len(src_up) >= 2
-                else float("nan")
-            )
-            _span_tgt = (
-                float(np.linalg.norm(tgt[0, :2] - tgt[1, :2])) if len(tgt) >= 2 else float("nan")
-            )
-            with open(
-                "/home/preto/data/vaila/.cursor/debug-78fc22.log", "a", encoding="utf-8"
-            ) as _f:
-                _f.write(
-                    _json.dumps(
-                        {
-                            "sessionId": "78fc22",
-                            "hypothesisId": "A,C,E",
-                            "location": "monocular_planar_align.py:solve_planar_similarity",
-                            "message": "planar_2d_path",
-                            "data": {
-                                "path": path,
-                                "s": float(s),
-                                "fixed_scale": fixed_scale,
-                                "n": int(len(src)),
-                                "span_src_xy": _span_src,
-                                "span_tgt_xy": _span_tgt,
-                                "var_src_xy": float(np.var(src_up[:, :2])),
-                                "src_up_z_extent": float(
-                                    np.nanmax(src_up[:, 2]) - np.nanmin(src_up[:, 2])
-                                ),
-                                "mean_src_up_z": float(np.nanmean(src_up[:, 2])),
-                            },
-                            "timestamp": int(_time.time() * 1000),
-                        }
-                    )
-                    + "\n"
-                )
-        except Exception:
-            pass
-        # #endregion
         return r_mat, float(s), t
 
     if fixed_scale is not None and fixed_scale > 1e-9:
@@ -315,34 +288,6 @@ def solve_planar_similarity(
         and result.s is not None
         and result.s > 1e-9
     ):
-        # #region agent log
-        try:
-            import json as _json
-            import time as _time
-
-            with open(
-                "/home/preto/data/vaila/.cursor/debug-78fc22.log", "a", encoding="utf-8"
-            ) as _f:
-                _f.write(
-                    _json.dumps(
-                        {
-                            "sessionId": "78fc22",
-                            "hypothesisId": "A",
-                            "location": "monocular_planar_align.py:solve_planar_similarity",
-                            "message": "umeyama_3d_path",
-                            "data": {
-                                "path": "umeyama_3d",
-                                "s": float(result.s),
-                                "n": int(len(src)),
-                            },
-                            "timestamp": int(_time.time() * 1000),
-                        }
-                    )
-                    + "\n"
-                )
-        except Exception:
-            pass
-        # #endregion
         return result.R, float(result.s), result.t
 
     # Last resort: scale from distances + upright + centroid translation.
@@ -360,28 +305,6 @@ def solve_planar_similarity(
     mu_src = src.mean(axis=0)
     mu_tgt = tgt.mean(axis=0)
     t = mu_tgt - s * (r_up @ mu_src)
-    # #region agent log
-    try:
-        import json as _json
-        import time as _time
-
-        with open("/home/preto/data/vaila/.cursor/debug-78fc22.log", "a", encoding="utf-8") as _f:
-            _f.write(
-                _json.dumps(
-                    {
-                        "sessionId": "78fc22",
-                        "hypothesisId": "A",
-                        "location": "monocular_planar_align.py:solve_planar_similarity",
-                        "message": "fallback_distance_path",
-                        "data": {"path": "fallback_dist", "s": float(s), "n": int(len(src))},
-                        "timestamp": int(_time.time() * 1000),
-                    }
-                )
-                + "\n"
-            )
-    except Exception:
-        pass
-    # #endregion
     return r_up, s, t
 
 
@@ -473,12 +396,34 @@ def align_monocular_to_planar_world(
     expected_height_m=DEFAULT_EXPECTED_HEIGHT_M,
     smooth_config_path=None,
     gui=False,
+    ground_options: dict | None = None,
 ):
     """Align camera-frame mono3D onto the planar (tatame) world frame.
+
+    ``homographies_path`` may be a Planar Geo ``homographies.npz`` or a floor
+    ``.dlt2d`` (then ``ground_options`` feeds ``align_monocular_to_ground_plane``).
 
     Returns:
         (output_dir, file_base) on success, or None on failure.
     """
+    if Path(homographies_path).suffix.lower() == ".dlt2d":
+        return align_monocular_to_ground_plane(
+            mono3d_path,
+            homographies_path,
+            output_directory,
+            pixels_path=pixels_path,
+            ref3d_path=ref3d_path,
+            point_rate=point_rate,
+            smooth_hz=smooth_hz,
+            origin_markers=origin_markers,
+            skeleton_json_path=skeleton_json_path,
+            mesh_source_dir=mesh_source_dir,
+            export_mesh=export_mesh,
+            expected_height_m=expected_height_m,
+            smooth_config_path=smooth_config_path,
+            gui=gui,
+            **(ground_options or {}),
+        )
     mono3d_path = Path(mono3d_path).expanduser().resolve()
     homographies_path = Path(homographies_path).expanduser().resolve()
     run_dir = mono3d_path.parent
@@ -605,42 +550,6 @@ def align_monocular_to_planar_world(
             }
         )
 
-        # #region agent log
-        if frame % 30 == 0 or s_free < 0.5 or s_free > 2.0:
-            try:
-                import json as _json
-                import time as _time
-
-                with open(
-                    "/home/preto/data/vaila/.cursor/debug-78fc22.log", "a", encoding="utf-8"
-                ) as _f:
-                    _f.write(
-                        _json.dumps(
-                            {
-                                "sessionId": "78fc22",
-                                "runId": "post-fix",
-                                "hypothesisId": "A,B",
-                                "location": "monocular_planar_align.py:align_loop",
-                                "message": "per_frame_scale",
-                                "data": {
-                                    "frame": int(frame),
-                                    "s": float(s_free),
-                                    "n_feet": int(len(src_stack)),
-                                    "span_cam3d": span_cam,
-                                    "span_h_xy": span_h,
-                                    "span_ratio_h_over_cam": (span_h / span_cam)
-                                    if span_cam > 1e-9
-                                    else None,
-                                },
-                                "timestamp": int(_time.time() * 1000),
-                            }
-                        )
-                        + "\n"
-                    )
-            except Exception:
-                pass
-        # #endregion
-
     if not frame_cache:
         return _fail(f"No frame could be placed (reasons: {skipped})", gui)
 
@@ -665,30 +574,6 @@ def align_monocular_to_planar_world(
         f"({scale_info['n_good']}/{scale_info['n_candidates']} good H spans "
         f">= {MIN_FLOOR_SPAN_M_FOR_SCALE:g} m)"
     )
-
-    # #region agent log
-    try:
-        import json as _json
-        import time as _time
-
-        with open("/home/preto/data/vaila/.cursor/debug-78fc22.log", "a", encoding="utf-8") as _f:
-            _f.write(
-                _json.dumps(
-                    {
-                        "sessionId": "78fc22",
-                        "runId": "post-fix",
-                        "hypothesisId": "A",
-                        "location": "monocular_planar_align.py:global_scale",
-                        "message": "robust_global_scale",
-                        "data": {**scale_info, "mono_stature_m": mono_stature},
-                        "timestamp": int(_time.time() * 1000),
-                    }
-                )
-                + "\n"
-            )
-    except Exception:
-        pass
-    # #endregion
 
     print("Pass 2: fixed global scale; hold/slerp yaw when H foot span collapses...")
     from scipy.spatial.transform import Slerp
@@ -740,7 +625,6 @@ def align_monocular_to_planar_world(
             r_mat = p["R"]
             t = p["t"]
             s = p["s"]
-            mode = "kabsch"
         else:
             prev_i, next_i = _nearest_good(i)
             if prev_i is not None and next_i is not None and next_i != prev_i:
@@ -749,52 +633,16 @@ def align_monocular_to_planar_world(
                 r1 = Rotation.from_matrix(provisional[next_i]["R"])
                 slerp = Slerp([0.0, 1.0], Rotation.concatenate([r0, r1]))
                 r_mat = slerp([float(t_frac)]).as_matrix()[0]
-                mode = "slerp"
             elif prev_i is not None:
                 r_mat = provisional[prev_i]["R"]
-                mode = "hold_prev"
             elif next_i is not None:
                 r_mat = provisional[next_i]["R"]
-                mode = "hold_next"
             else:
                 r_mat = p["R"]
-                mode = "kabsch_fallback"
             s = float(s_global)
             mu_src = p["src"].mean(axis=0)
             mu_tgt = p["tgt"].mean(axis=0)
             t = mu_tgt - s * (mu_src @ r_mat.T)
-
-        # #region agent log
-        if (not provisional[i]["good_span"]) or int(p["frame"]) in {234, 235, 236, 237, 240, 244}:
-            try:
-                import json as _json
-                import time as _time
-
-                with open(
-                    "/home/preto/data/vaila/.cursor/debug-78fc22.log", "a", encoding="utf-8"
-                ) as _f:
-                    _f.write(
-                        _json.dumps(
-                            {
-                                "sessionId": "78fc22",
-                                "runId": "post-fix",
-                                "hypothesisId": "F",
-                                "location": "monocular_planar_align.py:pass2_yaw",
-                                "message": "yaw_mode",
-                                "data": {
-                                    "frame": int(p["frame"]),
-                                    "span_h": float(p["span_h"]),
-                                    "good_span": bool(provisional[i]["good_span"]),
-                                    "mode": mode,
-                                },
-                                "timestamp": int(_time.time() * 1000),
-                            }
-                        )
-                        + "\n"
-                    )
-            except Exception:
-                pass
-        # #endregion
 
         placed_feet = (float(s) * (p["src"] @ r_mat.T)) + t
         err = np.linalg.norm(placed_feet[:, :2] - p["tgt"][:, :2], axis=1)
@@ -814,43 +662,6 @@ def align_monocular_to_planar_world(
     scales_arr = np.asarray(scales, dtype=np.float64)
     raw_world = _build_world_scaled(shapes, rotvecs_arr, translations_arr, scales_arr)
 
-    # #region agent log
-    try:
-        import json as _json
-        import time as _time
-
-        _st_raw = raw_world[:, 0, 2] - np.nanmin(raw_world[:, [13, 14, 17, 20], 2], axis=1)
-        with open("/home/preto/data/vaila/.cursor/debug-78fc22.log", "a", encoding="utf-8") as _f:
-            _f.write(
-                _json.dumps(
-                    {
-                        "sessionId": "78fc22",
-                        "runId": "post-fix",
-                        "hypothesisId": "A,D",
-                        "location": "monocular_planar_align.py:pre_smooth",
-                        "message": "scale_stature_before_smooth",
-                        "data": {
-                            "s_min": float(np.nanmin(scales_arr)),
-                            "s_p5": float(np.nanpercentile(scales_arr, 5)),
-                            "s_median": float(np.nanmedian(scales_arr)),
-                            "s_p95": float(np.nanpercentile(scales_arr, 95)),
-                            "s_max": float(np.nanmax(scales_arr)),
-                            "frac_s_lt_0_5": float(np.mean(scales_arr < 0.5)),
-                            "frac_s_lt_0_7": float(np.mean(scales_arr < 0.7)),
-                            "stature_raw_mean": float(np.nanmean(_st_raw)),
-                            "stature_raw_p5": float(np.nanpercentile(_st_raw, 5)),
-                            "n_frames": int(len(scales_arr)),
-                            "s_global": float(s_global),
-                        },
-                        "timestamp": int(_time.time() * 1000),
-                    }
-                )
-                + "\n"
-            )
-    except Exception:
-        pass
-    # #endregion
-
     smoothed = False
     if smooth_hz and smooth_hz > 0:
         rotvecs_s, translations_s = smooth_placement(
@@ -863,40 +674,6 @@ def align_monocular_to_planar_world(
             and np.array_equal(translations_s, translations_arr)
         )
         if smoothed:
-            # #region agent log
-            try:
-                import json as _json
-                import time as _time
-
-                with open(
-                    "/home/preto/data/vaila/.cursor/debug-78fc22.log", "a", encoding="utf-8"
-                ) as _f:
-                    _f.write(
-                        _json.dumps(
-                            {
-                                "sessionId": "78fc22",
-                                "runId": "post-fix",
-                                "hypothesisId": "D",
-                                "location": "monocular_planar_align.py:post_smooth",
-                                "message": "scale_after_smooth",
-                                "data": {
-                                    "s_min": float(np.nanmin(scales_s)),
-                                    "s_p5": float(np.nanpercentile(scales_s, 5)),
-                                    "s_median": float(np.nanmedian(scales_s)),
-                                    "s_p95": float(np.nanpercentile(scales_s, 95)),
-                                    "s_max": float(np.nanmax(scales_s)),
-                                    "delta_median": float(
-                                        np.nanmedian(scales_s) - np.nanmedian(scales_arr)
-                                    ),
-                                },
-                                "timestamp": int(_time.time() * 1000),
-                            }
-                        )
-                        + "\n"
-                    )
-            except Exception:
-                pass
-            # #endregion
             world = _build_world_scaled(shapes, rotvecs_s, translations_s, scales_s)
             rotvecs_arr, translations_arr, scales_arr = rotvecs_s, translations_s, scales_s
         else:
@@ -991,6 +768,39 @@ def _build_world_scaled(shapes, rotvecs, translations, scales) -> np.ndarray:
             + translations[i]
             for i in range(len(shapes))
         ]
+    )
+
+
+def _ground_readme(extra: dict | None) -> str:
+    if not extra:
+        return ""
+    f_cam = extra.get("focal_cam_px")
+    s_step, s_stat = extra.get("s_step"), extra.get("s_stat")
+    return (
+        f"focal used             {extra['focal_used_px']:.0f} px ({extra['focal_source']}); "
+        f"homography fit {extra['focal_h_px']:.0f} px (cost {extra['focal_h_cost']:.2f})"
+        + (f"; sam3dinov3 default {f_cam:.0f} px\n" if f_cam else "\n")
+        + f"camera from H          height {extra['camera_height_m']:.2f} m, "
+        f"optical-axis pitch {extra['pitch_deg']:.1f} deg (floor normal = vertical)\n"
+        f"scale source           {extra['s_source']}"
+        + (f"  [step {s_step:.3f}]" if s_step is not None and np.isfinite(s_step) else "")
+        + (f"  [stature {s_stat:.3f}]" if s_stat is not None and np.isfinite(s_stat) else "")
+        + "\n"
+        f"eye height            {extra['eye_height_m']:.3f} m (stature {extra['stature_from_eye_m']:.3f} m); "
+        f"thigh+shank {extra['leg_thigh_shank_m']:.3f} m"
+        + (
+            "   sanity vs subject height: "
+            + ", ".join(f"{k.split('_')[0]} {v * 100:+.1f}%" for k, v in extra["sanity"].items())
+            if extra.get("sanity")
+            else ""
+        )
+        + "\n"
+        f"stance frames          {extra['stance_fraction'] * 100:.0f}%   stance foot |Z| "
+        f"{extra['contact_z_mean']:.4f} m   outside calibrated rectangle "
+        f"{extra['outside_fraction'] * 100:.0f}%\n"
+        f"pelvis                 ML(X) range {extra['pelvis_x_range']:.2f} m, "
+        f"AP(Y) range {extra['pelvis_y_range']:.2f} m, height {extra['pelvis_z_mean']:.2f} m"
+        f"   yaw refinement {extra['yaw_deg']:+.2f} deg\n"
     )
 
 
@@ -1136,6 +946,8 @@ def _write_outputs(
     expected_height_m,
     smooth_config_path,
     gui,
+    calibration_label="homographies.npz",
+    ground_extra=None,
 ):
     timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
     new_dir = (
@@ -1206,6 +1018,9 @@ def _write_outputs(
             "translation_z_m": translations[:, 2],
         }
     )
+    if ground_extra:
+        report_df["subject_height_m"] = ground_extra.get("subject_height_m") or float("nan")
+        report_df["scale_source"] = ground_extra.get("s_source", "")
     report_path = new_dir / f"{file_base}_alignment.csv"
     report_df.to_csv(report_path, index=False, float_format="%.6f")
 
@@ -1231,11 +1046,12 @@ def _write_outputs(
 
     (new_dir / "README_monocular_planar_align.txt").write_text(
         "vaila monocular -> planar (tatame) world alignment\n"
+        f"build: {MODULE_BUILD}\n"
         "==================================================\n\n"
         f"monocular source (camera frame): {mono3d_path}\n"
         f"2D pixels                      : {pixels_path}\n"
-        f"homographies.npz               : {homographies_path}\n"
-        f"ref3d (optional)               : {ref3d_path}\n"
+        f"{calibration_label:<31}: {homographies_path}\n"
+        f"{'ref2d' if ground_extra else 'ref3d'} (optional)               : {ref3d_path}\n"
         f"frames placed                  : {stats['frames_placed']}\n"
         f"point rate                     : {point_rate} Hz\n"
         f"placement smoothing            : "
@@ -1245,11 +1061,19 @@ def _write_outputs(
             else "none (raw)\n"
         )
         + "\nWhat was done\n-------------\n"
-        "Foot ankle/heel (and optional toe) pixels were mapped through H_inv onto\n"
-        "the metric floor plane (Z=0). A similarity (s, R, T) placed the monocular\n"
-        "camera-frame body so those feet match the planar geometry. Scale is FREE\n"
-        "because the tatame H is metric — this corrects default-FOV monocular depth.\n\n"
-        "Quality\n-------\n"
+        + (
+            "The floor DLT2D gave H and the camera pose (floor normal = vertical, so the\n"
+            "camera tilt is corrected). Only heel/toe pixels of feet in STANCE (low and\n"
+            "slow) were mapped through H_inv (Z=0); swing frames keep the monocular shape\n"
+            "and an interpolated translation. Rotation is fixed by the camera pose; one\n"
+            "global scale and a per-frame translation were solved.\n\n"
+            if ground_extra
+            else "Foot ankle/heel (and optional toe) pixels were mapped through H_inv onto\n"
+            "the metric floor plane (Z=0). A similarity (s, R, T) placed the monocular\n"
+            "camera-frame body so those feet match the planar geometry. Scale is FREE\n"
+            "because the tatame H is metric — this corrects default-FOV monocular depth.\n\n"
+        )
+        + "Quality\n-------\n"
         f"foot XY vs H (m)       mean {stats['foot_xy_err_m_mean']:.4f}  "
         f"p95 {stats['foot_xy_err_m_p95']:.4f}  max {stats['foot_xy_err_m_max']:.4f}\n"
         f"lowest foot above floor  mean {stats['floor_contact_m_mean']:+.3f} m  "
@@ -1257,6 +1081,7 @@ def _write_outputs(
         f"scale s                mean {stats['scale_mean']:.4f}  "
         f"p5 {stats['scale_p5']:.4f}  p95 {stats['scale_p95']:.4f}\n"
         + stature_line
+        + _ground_readme(ground_extra)
         + f"horizontal speed (m/s)  median {stats['speed_median']:.2f}  "
         f"p95 {stats['speed_p95']:.2f}  max {stats['speed_max']:.2f}"
         + (f"   (raw max {stats['raw_speed_max']:.2f})\n" if smooth_hz else "\n")
@@ -1315,6 +1140,7 @@ def _write_outputs(
 
 def run_monocular_planar_align_gui():
     """Prompt for inputs, then run planar alignment."""
+    print(MODULE_BUILD)
     from tkinter import Tk, filedialog, messagebox, simpledialog
 
     root = Tk()
@@ -1331,14 +1157,37 @@ def run_monocular_planar_align_gui():
             filetypes=[("CSV", "*.csv"), ("All files", "*")],
         )
         homog = filedialog.askopenfilename(
-            title="Planar homographies.npz (from Planar Geo)",
-            filetypes=[("NPZ", "*.npz"), ("All files", "*")],
+            title="Planar homographies.npz (Planar Geo) OR floor .dlt2d",
+            filetypes=[("NPZ / DLT2D", "*.npz *.dlt2d"), ("All files", "*")],
         )
         if not homog:
             return None
-        ref3d = filedialog.askopenfilename(
-            title="target_calibration.ref3d — optional, Cancel to skip",
-            filetypes=[("REF3D", "*.ref3d"), ("CSV", "*.csv"), ("All files", "*")],
+        ref3d = ""
+        ref2d = ""
+        if Path(homog).suffix.lower() == ".dlt2d":
+            # Floor DLT2D: the control points are the .ref2d (metres), never a .ref3d.
+            sibling = Path(homog).with_suffix(".ref2d")
+            if sibling.is_file():
+                ref2d = str(sibling)
+                print(f"Floor control points (.ref2d) auto-detected: {sibling}")
+            else:
+                ref2d = filedialog.askopenfilename(
+                    title="Floor .ref2d (metres) — optional, Cancel to skip",
+                    initialdir=str(Path(homog).parent),
+                    filetypes=[("REF2D", "*.ref2d"), ("All files", "*")],
+                )
+        else:
+            ref3d = filedialog.askopenfilename(
+                title="target_calibration.ref3d — optional, Cancel to skip",
+                filetypes=[("REF3D", "*.ref3d"), ("CSV", "*.csv"), ("All files", "*")],
+            )
+        subject_height = simpledialog.askfloat(
+            "Subject height (m)",
+            "Subject stature in metres - corrects the scale of the monocular rec3d\n"
+            "(eye height = 0.93 x stature).\n"
+            "Cancel = native SAM 3D Body scale (less exact):",
+            minvalue=0.5,
+            maxvalue=2.5,
         )
         output = ask_output_directory(mono3d, title="Output directory")
         if not output:
@@ -1396,7 +1245,738 @@ def run_monocular_planar_align_gui():
         smooth_hz=float(smooth),
         mesh_source_dir=mesh_dir,
         export_mesh=export_mesh,
+        expected_height_m=subject_height or None,
         gui=True,
+        ground_options={"ref2d_path": ref2d or None},
+    )
+
+
+# --------------------------------------------------------------------------- #
+# Ground-plane alignment from a DLT2D (.dlt2d + .ref2d): no vertical reference
+# --------------------------------------------------------------------------- #
+#: MHR70 foot groups (0-based): heel + toes. Ankles sit ~8 cm above the floor,
+#: so their pixels would carry parallax when mapped through H_inv.
+LEFT_FOOT_ANCHORS: tuple[int, ...] = (17, 15, 16)
+RIGHT_FOOT_ANCHORS: tuple[int, ...] = (20, 18, 19)
+LEFT_HEEL, RIGHT_HEEL, NOSE_MARKER = 17, 20, 0
+DEFAULT_STANCE_SPEED_MPS = 0.3
+DEFAULT_STANCE_HEIGHT_M = 0.04
+#: Height of the MHR70 heel / toe keypoints above the sole in stance (metres).
+DEFAULT_HEEL_HEIGHT_M = 0.04
+#: Printed at the start of every run so the log shows which build is executing.
+MODULE_BUILD = "monocular_planar_align v0.4.19 · 15 Dec 2026 · scale = subject height (eye 0.93 H)"
+DEFAULT_TOE_HEIGHT_M = 0.02
+#: Eye height / stature (anthropometry, ~+-2 %); the mono body is scaled with it.
+EYE_HEIGHT_FRACTION = 0.93
+#: (thigh + shank) / stature (Winter): independent sanity check of the final scale.
+LEG_SEGMENTS_FRACTION = 0.491
+EYE_MARKERS = (1, 2)
+SANITY_TOLERANCE = 0.05
+#: Largest |n1-n2|/(n1+n2) + |cos| accepted for a homography-estimated focal.
+MAX_FOCAL_FIT_COST = 0.35
+MIN_DOUBLE_SUPPORT_FRAMES = 8
+
+
+def planar_homography_from_dlt2d(coeffs: np.ndarray) -> np.ndarray:
+    """World (X, Y metres) -> pixel homography from the 8 DLT2D coefficients.
+
+    Convention of ``dlt2d.py``: ``u = (L1 X + L2 Y + L3) / (L7 X + L8 Y + 1)``,
+    ``v = (L4 X + L5 Y + L6) / (L7 X + L8 Y + 1)``.
+    """
+    c = np.asarray(coeffs, dtype=np.float64).reshape(-1)
+    if c.size != 8:
+        raise ValueError(f"A DLT2D needs 8 coefficients, got {c.size}")
+    return np.array([[c[0], c[1], c[2]], [c[3], c[4], c[5]], [c[6], c[7], 1.0]])
+
+
+def load_dlt2d_file(path: str | Path) -> tuple[np.ndarray, np.ndarray]:
+    """Read a ``.dlt2d`` CSV -> (frames (N,), coefficients (N, 8))."""
+    df = pd.read_csv(path)
+    cols = [c for c in df.columns if str(c).lower().startswith("dlt_param")]
+    values = df[cols[:8]] if len(cols) >= 8 else df.iloc[:, 1:9]
+    coeffs = values.to_numpy(dtype=np.float64)
+    frames = df.iloc[:, 0].to_numpy(dtype=np.float64)
+    ok = np.isfinite(coeffs).all(axis=1) & np.isfinite(frames)
+    if not ok.any():
+        raise ValueError(f"No finite DLT2D row in {path}")
+    return frames[ok].astype(np.int64), coeffs[ok]
+
+
+def load_dlt2d_homographies(
+    path: str | Path, frame_ids: np.ndarray
+) -> tuple[dict[int, np.ndarray], dict[int, np.ndarray]]:
+    """``({frame: H}, {frame: H_inv})`` for ``frame_ids`` (1 row = fixed camera)."""
+    frames, coeffs = load_dlt2d_file(path)
+    h_all = np.stack([planar_homography_from_dlt2d(c) for c in coeffs])
+    h_by, h_inv_by = {}, {}
+    for fid in np.asarray(frame_ids, dtype=np.int64):
+        idx = 0 if len(frames) == 1 else int(np.argmin(np.abs(frames - fid)))
+        h_by[int(fid)] = h_all[idx]
+        h_inv_by[int(fid)] = np.linalg.inv(h_all[idx])
+    return h_by, h_inv_by
+
+
+def read_ref2d_points(path: str | Path) -> np.ndarray:
+    """First row of a ``.ref2d`` (frame,p0_x,p0_y,...) -> (n, 2) world metres."""
+    df = pd.read_csv(path)
+    row = df.iloc[0, 1:].to_numpy(dtype=np.float64)
+    pts = row[: (len(row) // 2) * 2].reshape(-1, 2)
+    return pts[np.isfinite(pts).all(axis=1)]
+
+
+def _read_ref2d_pixels(ref2d_path: Path, n: int) -> np.ndarray | None:
+    """Clicked pixels of the control points: sibling ``<stem>.csv`` or ``.toml``."""
+    csv_path = ref2d_path.with_suffix(".csv")
+    try:
+        if csv_path.is_file():
+            row = pd.read_csv(csv_path).iloc[0, 1:].to_numpy(dtype=np.float64)
+            pts = row[: (len(row) // 2) * 2].reshape(-1, 2)
+            if len(pts) >= n:
+                return pts[:n]
+        toml_path = ref2d_path.with_suffix(".toml")
+        if toml_path.is_file():
+            import tomllib
+
+            data = tomllib.loads(toml_path.read_text(encoding="utf-8"))
+            pts_t = sorted(data.get("point", []), key=lambda p: int(p.get("marker", 0)))
+            if len(pts_t) >= n:
+                return np.array([[float(p["x"]), float(p["y"])] for p in pts_t[:n]])
+    except Exception:  # noqa: BLE001
+        return None
+    return None
+
+
+def validate_ref2d(h: np.ndarray, ref2d_path: str | Path | None) -> dict:
+    """Reproject the ``.ref2d`` control points through ``H`` (calibration sanity)."""
+    info: dict = {}
+    if ref2d_path is None or not Path(ref2d_path).is_file():
+        return info
+    ref2d_path = Path(ref2d_path)
+    world = read_ref2d_points(ref2d_path)
+    if len(world) < 4:
+        return info
+    info["world_xy"] = world
+    info["bbox_min"] = world.min(axis=0)
+    info["bbox_max"] = world.max(axis=0)
+    pixels = _read_ref2d_pixels(ref2d_path, len(world))
+    if pixels is not None:
+        err = np.linalg.norm(project_points(h, world) - pixels, axis=1)
+        info["reproj_px_mean"] = float(err.mean())
+        info["reproj_px_max"] = float(err.max())
+    return info
+
+
+def _decompose_plane_homography(
+    h: np.ndarray, focal: float, cx: float, cy: float
+) -> tuple[np.ndarray, np.ndarray, float, float, float]:
+    """``H ~ K [r1 r2 t]`` -> (R_world_to_cam, t, cost, mean column norm, sign of H)."""
+    shift = np.array([[1.0, 0.0, -cx], [0.0, 1.0, -cy], [0.0, 0.0, 1.0]])
+    m = np.diag([1.0 / focal, 1.0 / focal, 1.0]) @ shift @ np.asarray(h, dtype=np.float64)
+    n1, n2 = float(np.linalg.norm(m[:, 0])), float(np.linalg.norm(m[:, 1]))
+    if n1 < 1e-12 or n2 < 1e-12:
+        return np.eye(3), np.zeros(3), float("inf"), 1.0, 1.0
+    r1, r2 = m[:, 0] / n1, m[:, 1] / n2
+    t = m[:, 2] * 2.0 / (n1 + n2)
+    sign = 1.0
+    if t[2] < 0:  # the plane must be in front of the camera
+        r1, r2, t, sign = -r1, -r2, -t, -1.0
+    cost = abs(n1 - n2) / (n1 + n2) + abs(float(r1 @ r2))
+    r_raw = np.column_stack([r1, r2, np.cross(r1, r2)])
+    u, _, vt = np.linalg.svd(r_raw)
+    r = u @ vt
+    if np.linalg.det(r) < 0:
+        u[:, -1] *= -1.0
+        r = u @ vt
+    return r, t, float(cost), 0.5 * (n1 + n2), sign
+
+
+def estimate_focal_from_homography(
+    h: np.ndarray, cx: float, cy: float, f_min: float = 300.0, f_max: float = 12000.0
+) -> tuple[float, float]:
+    """Focal (px) that makes ``K^-1 H`` closest to ``[r1 r2 t]`` (r1 ⟂ r2, |r1| = |r2|).
+
+    Returns ``(focal_px, cost)``; a large cost means the plane homography does
+    not determine a focal length (e.g. fronto-parallel target).
+    """
+    from scipy.optimize import minimize_scalar
+
+    grid = np.geomspace(f_min, f_max, 240)
+    costs = np.array([_decompose_plane_homography(h, f, cx, cy)[2] for f in grid])
+    i = int(np.argmin(costs))
+    lo, hi = grid[max(i - 1, 0)], grid[min(i + 1, len(grid) - 1)]
+    res = minimize_scalar(
+        lambda f: _decompose_plane_homography(h, f, cx, cy)[2],
+        bounds=(lo, hi),
+        method="bounded",
+    )
+    return float(res.x), float(res.fun)
+
+
+def camera_pose_from_plane_homography(h: np.ndarray, focal: float, cx: float, cy: float) -> dict:
+    """Camera pose in the floor frame (X, Y from ``.ref2d``, Z up).
+
+    ``R_wc`` columns are the world axes expressed in the camera frame, so a
+    camera-frame vector ``v`` is ``R_wc.T @ v`` in the world, and a row-stacked
+    body is ``body_cam @ R_wc``. ``Z`` is the plane normal ``r1 x r2``.
+    """
+    r_wc, t, cost, n_bar, sign = _decompose_plane_homography(h, focal, cx, cy)
+    centre = -r_wc.T @ t
+    if centre[2] <= 0:
+        raise ValueError(
+            "The camera ends up BELOW the floor frame (Z<0): the .ref2d points run clockwise "
+            "seen from above, so X->Y is mirrored. Order the calibration points "
+            "counter-clockwise (e.g. origin, +X corner, diagonal corner, +Y corner) and rebuild "
+            "the .dlt2d, otherwise left/right would be mirrored."
+        )
+    up_cam = r_wc[:, 2]
+    # Angle between the camera optical axis (+z) and the floor plane.
+    pitch = float(np.degrees(np.arcsin(np.clip(abs(up_cam[2]), 0.0, 1.0))))
+    # Third projection column (world Z) in the same scale/sign as H, so that
+    # ``[h1, h2, h3 + z0 p3]`` is the homography of the plane Z = z0.
+    shift_inv = np.array([[1.0, 0.0, cx], [0.0, 1.0, cy], [0.0, 0.0, 1.0]])
+    p3 = shift_inv @ np.diag([focal, focal, 1.0]) @ (n_bar * r_wc[:, 2])
+    return {
+        "H_signed": sign * np.asarray(h, dtype=np.float64),
+        "p3": p3,
+        "R_wc": r_wc,
+        "t": t,
+        "centre": centre,
+        "cost": cost,
+        "focal_px": float(focal),
+        "camera_height_m": float(centre[2]),
+        "pitch_deg": pitch,
+    }
+
+
+def floor_inverse_at_height(pose: dict, z0: float) -> np.ndarray:
+    """Pixel -> (X, Y) homography of the plane ``Z = z0`` above the floor.
+
+    A marker ``z0`` above the floor maps through H_inv to a point further away
+    along the ray: ``D * z0 / (camera height - z0)`` (about 25 cm at 7 m with a
+    1.2 m camera and a 4 cm heel), so stance anchors use the plane they really
+    lie on instead of Z = 0.
+    """
+    hs = np.asarray(pose["H_signed"], dtype=np.float64)
+    hz = np.column_stack([hs[:, 0], hs[:, 1], hs[:, 2] + float(z0) * pose["p3"]])
+    return np.linalg.inv(hz)
+
+
+def read_camera_focal(camera_csv: str | Path | None) -> float | None:
+    """Median ``focal_length_px`` of a ``*_sam3dinov3_camera.csv``."""
+    if camera_csv is None or not Path(camera_csv).is_file():
+        return None
+    try:
+        col = pd.read_csv(camera_csv)["focal_length_px"].to_numpy(dtype=np.float64)
+    except Exception:  # noqa: BLE001
+        return None
+    col = col[np.isfinite(col) & (col > 0)]
+    return float(np.median(col)) if col.size else None
+
+
+def find_image_size(*dirs: Path) -> tuple[int, int] | None:
+    """``(width, height)`` from the nearest ``sam3dinov3_summary.json``."""
+    import json
+
+    for d in dirs:
+        for cand in (d, d.parent):
+            for p in sorted(cand.glob("*summary*.json")):
+                try:
+                    data = json.loads(p.read_text(encoding="utf-8"))
+                    if data.get("width") and data.get("height"):
+                        return int(data["width"]), int(data["height"])
+                except Exception:  # noqa: BLE001
+                    continue
+    return None
+
+
+def _windowed_speed(xy: np.ndarray, fps: float, half: int = 3) -> np.ndarray:
+    """|x[k+half] - x[k-half]| / (2 half / fps); NaN where undefined."""
+    n = len(xy)
+    idx = np.arange(n)
+    a, b = np.clip(idx - half, 0, n - 1), np.clip(idx + half, 0, n - 1)
+    dt = np.maximum(b - a, 1) / float(fps)
+    return np.linalg.norm(xy[b] - xy[a], axis=1) / dt
+
+
+def _foot_floor_xy(
+    uv: np.ndarray, inv_by_marker: dict[int, np.ndarray], anchors: tuple[int, ...]
+) -> tuple[np.ndarray, np.ndarray]:
+    """Per-marker XY on the plane each marker lies on -> ((M,2) array, group mean (2,))."""
+    out = np.full((len(anchors), 2), np.nan)
+    for k, mi in enumerate(anchors):
+        if mi < len(uv) and np.isfinite(uv[mi]).all():
+            out[k] = pixels_to_floor_xy(inv_by_marker[mi], uv[mi : mi + 1])[0]
+    ok = np.isfinite(out).all(axis=1)
+    mean = out[ok].mean(axis=0) if ok.any() else np.full(2, np.nan)
+    return out, mean
+
+
+def align_monocular_to_ground_plane(
+    mono3d_path,
+    dlt2d_path,
+    output_directory,
+    *,
+    pixels_path=None,
+    ref2d_path=None,
+    camera_csv=None,
+    focal_px=None,
+    focal_source="auto",
+    image_size=None,
+    ref3d_path=None,
+    point_rate=DEFAULT_FPS,
+    smooth_hz=DEFAULT_SMOOTH_HZ,
+    origin_markers=DEFAULT_PLACEMENT_ORIGIN_MARKERS,
+    skeleton_json_path=None,
+    mesh_source_dir=None,
+    export_mesh=DEFAULT_EXPORT_MESH,
+    expected_height_m=None,
+    smooth_config_path=None,
+    refine_yaw=False,
+    stance_speed_mps=DEFAULT_STANCE_SPEED_MPS,
+    stance_height_m=DEFAULT_STANCE_HEIGHT_M,
+    foot_heel_height_m=DEFAULT_HEEL_HEIGHT_M,
+    foot_toe_height_m=DEFAULT_TOE_HEIGHT_M,
+    gui=False,
+):
+    """Place camera-frame mono3D on the floor from ``.dlt2d`` (+ ``.ref2d``) only.
+
+    No vertical reference is needed: the camera pose comes from the plane
+    homography, so the body is rotated exactly once (camera frame -> floor
+    frame, Z = plane normal). Only a global scale and a per-frame translation
+    are free; the translation is anchored on the feet that are really in
+    stance, because H_inv is only valid for points ON the floor.
+
+    Returns ``(output_dir, file_base)`` or ``None``.
+    """
+    mono3d_path = Path(mono3d_path).expanduser().resolve()
+    dlt2d_path = Path(dlt2d_path).expanduser().resolve()
+    run_dir = mono3d_path.parent
+    print(MODULE_BUILD)
+    print(f"Running script: {Path(__file__).name} (ground plane from DLT2D)")
+    print(
+        f"Subject height: {expected_height_m:.2f} m"
+        if expected_height_m
+        else "Subject height: not provided -> native mono scale (s=1.0)"
+    )
+    print(f"Monocular 3D (camera frame): {mono3d_path}")
+    print(f"DLT2D (floor homography)   : {dlt2d_path}")
+
+    frames_3d, cam_xyz = load_wide_positional(mono3d_path, 3)
+    n_markers = cam_xyz.shape[1]
+    if n_markers <= max(RIGHT_FOOT_ANCHORS + LEFT_FOOT_ANCHORS):
+        return _fail(f"Need MHR70-style markers (>=21), got {n_markers}", gui)
+    print(f"Loaded {len(frames_3d)} frames x {n_markers} markers (camera frame, metres)")
+
+    # --- pixels -----------------------------------------------------------
+    if pixels_path is None:
+        auto = _find_sibling(run_dir, "*_markers*.csv")
+        if auto is not None:
+            pixels_path = auto
+            print(f"Pixels auto-detected: {Path(auto).name}")
+    if pixels_path is not None:
+        frames_2d, uv_arr = load_wide_positional(pixels_path, 2)
+        if uv_arr.shape[1] != n_markers:
+            return _fail(
+                f"Marker count mismatch: {mono3d_path.name} has {n_markers}, "
+                f"{Path(pixels_path).name} has {uv_arr.shape[1]}",
+                gui,
+            )
+        pixels_by_frame = {int(f): uv_arr[i] for i, f in enumerate(frames_2d)}
+    else:
+        long_csv = _find_sibling(run_dir, "*_keypoints2d.csv")
+        if long_csv is None:
+            return _fail("No 2D pixel source found. Pass --pixels (*_markers*.csv).", gui)
+        pixels_by_frame = load_pixels_from_long_csv(long_csv)
+
+    # --- calibration ------------------------------------------------------
+    try:
+        h_by_frame, _h_inv_by_frame = load_dlt2d_homographies(dlt2d_path, frames_3d)
+    except Exception as exc:  # noqa: BLE001
+        return _fail(f"Cannot read {dlt2d_path.name}: {exc}", gui)
+    if ref2d_path is None and ref3d_path and Path(ref3d_path).suffix.lower() == ".ref2d":
+        ref2d_path = ref3d_path  # a .ref2d given in the .ref3d slot is still the floor reference
+    if ref2d_path is None:
+        sib = dlt2d_path.with_suffix(".ref2d")
+        ref2d_path = sib if sib.is_file() else None
+    h0 = h_by_frame[int(frames_3d[0])]
+    ref_info = validate_ref2d(h0, ref2d_path)
+    if "reproj_px_mean" in ref_info:
+        print(
+            f"Calibration check (.ref2d): reprojection mean {ref_info['reproj_px_mean']:.2f} px, "
+            f"max {ref_info['reproj_px_max']:.2f} px"
+        )
+        if ref_info["reproj_px_max"] > 3.0:
+            print("[yellow]Warning: .ref2d reprojection > 3 px: check the calibration.[/yellow]")
+    elif ref2d_path is not None:
+        print(f"Calibration region from {Path(ref2d_path).name} (no pixel file to cross-check)")
+    if len(h_by_frame) and len(set(map(id, h_by_frame.values()))) > 1:
+        print("[yellow]Per-frame DLT2D: camera pose is taken from the first frame.[/yellow]")
+
+    # --- camera pose from H (+ focal) --------------------------------------
+    if camera_csv is None:
+        camera_csv = _find_sibling(run_dir, "*_camera.csv")
+    f_cam = read_camera_focal(camera_csv)
+    size = image_size or find_image_size(run_dir, mono3d_path.parent)
+    if size is None:
+        size = (1920, 1080)
+        print(
+            "[yellow]Image size unknown (no summary json / --image-size): assuming 1920x1080[/yellow]"
+        )
+    cx, cy = size[0] / 2.0, size[1] / 2.0
+    f_h, f_cost = estimate_focal_from_homography(h0, cx, cy)
+    if focal_px:
+        f_use, f_src = float(focal_px), "--focal-px"
+    elif focal_source == "camera" and f_cam:
+        f_use, f_src = f_cam, "sam3dinov3 camera.csv"
+    elif focal_source == "homography" or (f_cam is None) or f_cost <= MAX_FOCAL_FIT_COST:
+        f_use, f_src = f_h, "homography fit"
+    else:
+        f_use, f_src = f_cam, "sam3dinov3 camera.csv"
+    print(
+        f"Focal: homography fit {f_h:.0f} px (cost {f_cost:.2f})"
+        + (f", sam3dinov3 default {f_cam:.0f} px" if f_cam else "")
+        + f"  -> using {f_use:.0f} px ({f_src})"
+    )
+    try:
+        pose = camera_pose_from_plane_homography(h0, f_use, cx, cy)
+    except ValueError as exc:
+        return _fail(str(exc), gui)
+    r_wc = pose["R_wc"]
+    print(
+        f"Camera from H: height {pose['camera_height_m']:.2f} m, optical-axis pitch to the floor "
+        f"{pose['pitch_deg']:.1f} deg, centre (X,Y,Z) "
+        f"{np.array2string(pose['centre'], precision=2)} m"
+    )
+
+    # --- per-frame shapes, floor targets, stance --------------------------
+    marker_height = {mi: float(foot_heel_height_m) for mi in (LEFT_HEEL, RIGHT_HEEL)}
+    marker_height.update({mi: float(foot_toe_height_m) for mi in (15, 16, 18, 19)})
+    inv_by_marker = {mi: floor_inverse_at_height(pose, hz) for mi, hz in marker_height.items()}
+    if float(foot_heel_height_m) > 0 or float(foot_toe_height_m) > 0:
+        print(
+            f"Stance markers lie on planes Z = {foot_heel_height_m * 100:.0f} cm (heel) / "
+            f"{foot_toe_height_m * 100:.0f} cm (toes): parallax-corrected floor targets"
+        )
+    rows: list[dict] = []
+    skipped: dict[str, int] = {}
+    for row_idx, frame_value in enumerate(frames_3d):
+        frame = int(frame_value)
+        uv = pixels_by_frame.get(frame)
+        if uv is None:
+            skipped["no_pixels"] = skipped.get("no_pixels", 0) + 1
+            continue
+        points_cam = cam_xyz[row_idx]
+        finite = np.isfinite(points_cam).all(axis=1)
+        if int(finite.sum()) < MIN_FOOT_POINTS:
+            skipped["too_few_3d"] = skipped.get("too_few_3d", 0) + 1
+            continue
+        origin = _placement_origin(points_cam, finite, origin_markers)
+        shape_cam = points_cam - origin
+        shape_w = shape_cam @ r_wc  # floor-frame orientation (Z up), hips at origin
+        fl, fl_mean = _foot_floor_xy(uv, inv_by_marker, LEFT_FOOT_ANCHORS)
+        fr, fr_mean = _foot_floor_xy(uv, inv_by_marker, RIGHT_FOOT_ANCHORS)
+        rows.append(
+            {
+                "frame": frame,
+                "shape_cam": shape_cam,
+                "shape_w": shape_w,
+                "origin": origin,
+                "floor": {"L": fl, "R": fr},
+                "floor_mean": {"L": fl_mean, "R": fr_mean},
+            }
+        )
+    if not rows:
+        return _fail(f"No frame could be placed (reasons: {skipped})", gui)
+    n = len(rows)
+    frames_arr = np.array([r["frame"] for r in rows], dtype=np.int64)
+    shape_w_all = np.stack([r["shape_w"] for r in rows])
+
+    # Eye height of the mono body above the sole along the floor normal. The eyes (not the
+    # nose, not the vertex) are the landmark whose height/stature ratio is well known.
+    foot_z = np.nanmin(shape_w_all[:, [LEFT_HEEL, RIGHT_HEEL], 2], axis=1)
+    eye_idx = [i for i in EYE_MARKERS if i < n_markers]
+    eye_z = np.nanmean(shape_w_all[:, eye_idx, 2], axis=1)
+    mono_eye_h = float(np.nanmedian(eye_z - foot_z)) + float(foot_heel_height_m)
+    s_stat = (
+        EYE_HEIGHT_FRACTION * float(expected_height_m) / mono_eye_h
+        if expected_height_m and np.isfinite(mono_eye_h) and mono_eye_h > 0.2
+        else float("nan")
+    )
+    s0 = s_stat if np.isfinite(s_stat) else 1.0
+
+    stance: dict[str, np.ndarray] = {}
+    for side, anchors in (("L", LEFT_FOOT_ANCHORS), ("R", RIGHT_FOOT_ANCHORS)):
+        xy = np.stack([r["floor_mean"][side] for r in rows])
+        speed = _windowed_speed(xy, float(point_rate))
+        z_group = np.nanmean(shape_w_all[:, list(anchors), 2], axis=1)
+        stance[side + "_speed"] = speed
+        stance[side + "_z"] = z_group
+    lowest = np.fmin(stance["L_z"], stance["R_z"])
+    for side in ("L", "R"):
+        low_ok = (stance[side + "_z"] - lowest) * s0 <= float(stance_height_m)
+        slow_ok = np.nan_to_num(stance[side + "_speed"], nan=np.inf) <= float(stance_speed_mps)
+        stance[side] = low_ok & slow_ok
+    frac = float(np.mean(stance["L"] | stance["R"]))
+    print(
+        f"Stance: left {stance['L'].mean() * 100:.0f}%  right {stance['R'].mean() * 100:.0f}%  "
+        f"any {frac * 100:.0f}% of {n} frames "
+        f"(foot < {stance_height_m * 100:.0f} cm and < {stance_speed_mps:g} m/s on the floor)"
+    )
+
+    # --- global scale -------------------------------------------------------
+    # (1) step check: heel span via H vs mono over ALL double-support frames, regression
+    # through the origin (no span_h threshold: that filter keeps pixel-noise-inflated spans
+    # and biases the scale high when the camera is low).
+    ds = np.flatnonzero(stance["L"] & stance["R"])
+    span_hs, span_cs = [], []
+    for k in ds:
+        a, b = rows[k]["floor"]["L"][0], rows[k]["floor"]["R"][0]  # heels
+        if not (np.isfinite(a).all() and np.isfinite(b).all()):
+            continue
+        d = shape_w_all[k, LEFT_HEEL, :2] - shape_w_all[k, RIGHT_HEEL, :2]
+        span_c = float(np.linalg.norm(d))
+        if span_c >= MIN_CAM_SPAN_M_FOR_SCALE:
+            span_hs.append(float(np.linalg.norm(a - b)))
+            span_cs.append(span_c)
+    span_h_a, span_c_a = np.asarray(span_hs), np.asarray(span_cs)
+    s_step = float("nan")
+    n_step = 0
+    if len(span_h_a) >= MIN_DOUBLE_SUPPORT_FRAMES:
+        ratio = span_h_a / span_c_a
+        mad = float(np.median(np.abs(ratio - np.median(ratio)))) * 1.4826
+        keep = np.abs(ratio - np.median(ratio)) <= 3.0 * max(mad, 1e-6)
+        n_step = int(keep.sum())
+        if n_step >= MIN_DOUBLE_SUPPORT_FRAMES:
+            s_step = float((span_h_a[keep] * span_c_a[keep]).sum() / (span_c_a[keep] ** 2).sum())
+    lo_s, hi_s = SCALE_ACCEPT_RANGE
+    if np.isfinite(s_step) and not (lo_s <= s_step <= hi_s):
+        s_step = float("nan")
+    # (2) subject height (eye height) is authoritative when known.
+    if np.isfinite(s_stat):
+        s_global = s_stat
+        s_src = (
+            f"subject height {expected_height_m} m (eye = {EYE_HEIGHT_FRACTION:g} H; "
+            f"mono eye height {mono_eye_h:.3f} m)"
+        )
+    else:
+        # No height: keep the network's own metric body size. The heel span through H is far too
+        # noisy with a low camera to drive the scale (it ranged 0.9-1.37 on real data).
+        s_global, s_src = 1.0, "native SAM 3D Body scale (no subject height given)"
+        print(
+            "[yellow]No subject height given: using the native mono scale s=1.0. Provide the "
+            "subject's height (GUI prompt / --subject-height-m) to correct the body size.[/yellow]"
+        )
+    print(
+        f"Global scale s={s_global:.4f} from {s_src}"
+        + (f"; heel-span check gives {s_step:.4f}" if np.isfinite(s_step) else "")
+    )
+    s_ref = s_stat if np.isfinite(s_stat) else 1.0
+    if np.isfinite(s_step) and abs(s_step / s_ref - 1.0) > (0.10 if np.isfinite(s_stat) else 0.15):
+        print(
+            "[yellow]Warning: heel-span check and the applied scale differ by "
+            f"{abs(s_step / s_ref - 1.0) * 100:.0f}% (the applied scale is kept; the heel span is "
+            "unreliable with a low camera). Check the .ref2d metres and the height value.[/yellow]"
+        )
+
+    # --- optional global yaw refinement -------------------------------------
+    yaw = 0.0
+    if refine_yaw:
+        cov = np.zeros((2, 2))
+        for k in range(n):
+            src, tgt = [], []
+            for side, anchors in (("L", LEFT_FOOT_ANCHORS), ("R", RIGHT_FOOT_ANCHORS)):
+                if not stance[side][k]:
+                    continue
+                for j, mi in enumerate(anchors):
+                    t_xy = rows[k]["floor"][side][j]
+                    if np.isfinite(t_xy).all():
+                        src.append(s_global * shape_w_all[k, mi, :2])
+                        tgt.append(t_xy)
+            if len(src) >= 2:
+                src_a, tgt_a = np.asarray(src), np.asarray(tgt)
+                cov += (tgt_a - tgt_a.mean(0)).T @ (src_a - src_a.mean(0))
+        if np.abs(cov).sum() > 0:
+            u, _, vt = np.linalg.svd(cov)
+            rot2 = u @ vt
+            yaw = float(np.arctan2(rot2[1, 0], rot2[0, 0]))
+        print(f"Yaw refinement (global): {np.degrees(yaw):+.2f} deg")
+    c, s_ = np.cos(yaw), np.sin(yaw)
+    r_yaw = np.array([[c, -s_, 0.0], [s_, c, 0.0], [0.0, 0.0, 1.0]])
+    r_cw = r_yaw @ r_wc.T  # camera frame -> floor frame
+    shape_w_all = shape_w_all @ r_yaw.T
+
+    # --- translation: anchored on stance feet, interpolated elsewhere -----
+    trans = np.full((n, 3), np.nan)
+    targets: list[list[tuple[int, np.ndarray]]] = [[] for _ in range(n)]
+    for k in range(n):
+        acc = []
+        for side, anchors in (("L", LEFT_FOOT_ANCHORS), ("R", RIGHT_FOOT_ANCHORS)):
+            if not stance[side][k]:
+                continue
+            for j, mi in enumerate(anchors):
+                t_xy = rows[k]["floor"][side][j]
+                if np.isfinite(t_xy).all() and np.isfinite(shape_w_all[k, mi]).all():
+                    tgt3 = np.array([t_xy[0], t_xy[1], marker_height[mi]])
+                    acc.append(tgt3 - s_global * shape_w_all[k, mi])
+                    targets[k].append((mi, tgt3))
+        if acc:
+            trans[k] = np.mean(acc, axis=0)
+    anchored = np.isfinite(trans).all(axis=1)
+    if not anchored.any():
+        return _fail("No stance foot found: relax --stance-speed-mps / --stance-height-m", gui)
+    for axis in range(3):
+        trans[:, axis] = np.interp(
+            frames_arr.astype(np.float64),
+            frames_arr[anchored].astype(np.float64),
+            trans[anchored, axis],
+        )
+    print(f"Translation anchored on {int(anchored.sum())}/{n} frames; rest interpolated")
+
+    shapes = [r["shape_cam"] for r in rows]
+    rot_mat = Rotation.from_matrix(r_cw)
+    rotvecs_arr = np.tile(rot_mat.as_rotvec(), (n, 1))
+    scales_arr = np.full(n, float(s_global))
+    raw_world = _build_world_scaled(shapes, rotvecs_arr, trans, scales_arr)
+    translations_arr = trans
+    world = raw_world
+    smoothed = False
+    if smooth_hz and smooth_hz > 0:
+        rv_s, tr_s = smooth_placement(rotvecs_arr, trans, float(smooth_hz), float(point_rate))
+        smoothed = not (np.array_equal(rv_s, rotvecs_arr) and np.array_equal(tr_s, trans))
+        if smoothed:
+            rotvecs_arr, translations_arr = rv_s, tr_s
+            world = _build_world_scaled(shapes, rotvecs_arr, translations_arr, scales_arr)
+        else:
+            print("[yellow]Smoothing skipped: too few frames or cutoff >= Nyquist.[/yellow]")
+
+    # --- quality ---------------------------------------------------------
+    foot_err = np.full(n, np.nan)
+    contact_z: list[float] = []
+    outside = []
+    for k in range(n):
+        if not targets[k]:
+            continue
+        errs = [float(np.linalg.norm(world[k, mi, :2] - tgt[:2])) for mi, tgt in targets[k]]
+        foot_err[k] = float(np.mean(errs))
+        contact_z.extend(abs(float(world[k, mi, 2]) - float(tgt[2])) for mi, tgt in targets[k])
+        if "bbox_min" in ref_info:
+            pad = 0.0
+            for _, tgt in targets[k]:
+                outside.append(
+                    bool(
+                        np.any(tgt[:2] < ref_info["bbox_min"] - pad)
+                        or np.any(tgt[:2] > ref_info["bbox_max"] + pad)
+                    )
+                )
+    stats = _planar_report(
+        world,
+        raw_world,
+        frames_arr.tolist(),
+        float(point_rate),
+        foot_err,
+        scales_arr,
+        n_markers,
+        expected_height_m=float(expected_height_m) if expected_height_m else None,
+    )
+    pelvis_idx = [i for i in (9, 10) if i < n_markers]
+    pelvis = np.nanmean(world[:, pelvis_idx, :], axis=1)
+    eye_world = np.nanmedian(np.nanmean(world[:, eye_idx, 2], axis=1))
+    leg_scaled = float("nan")
+    leg_pairs = [(13, 11, 9), (14, 12, 10)]
+    leg_vals = []
+    for ank, kne, hip in leg_pairs:
+        if max(ank, kne, hip) < n_markers:
+            seg = np.nanmedian(
+                np.linalg.norm(world[:, ank] - world[:, kne], axis=1)
+                + np.linalg.norm(world[:, kne] - world[:, hip], axis=1)
+            )
+            leg_vals.append(float(seg))
+    if leg_vals:
+        leg_scaled = float(np.mean(leg_vals))
+    stature_from_eye = float(eye_world / EYE_HEIGHT_FRACTION)
+    sanity: dict = {}
+    if expected_height_m:
+        sanity["eye_err"] = float(eye_world / (EYE_HEIGHT_FRACTION * expected_height_m) - 1.0)
+        sanity["leg_err"] = float(leg_scaled / (LEG_SEGMENTS_FRACTION * expected_height_m) - 1.0)
+    extra = {
+        "eye_height_m": float(eye_world),
+        "stature_from_eye_m": stature_from_eye,
+        "leg_thigh_shank_m": leg_scaled,
+        "subject_height_m": float(expected_height_m) if expected_height_m else None,
+        "sanity": sanity,
+        "focal_cam_px": f_cam,
+        "focal_h_px": f_h,
+        "focal_h_cost": f_cost,
+        "focal_used_px": f_use,
+        "focal_source": f_src,
+        "camera_height_m": pose["camera_height_m"],
+        "pitch_deg": pose["pitch_deg"],
+        "s_step": s_step,
+        "s_stat": s_stat,
+        "s_source": s_src,
+        "stance_fraction": frac,
+        "contact_z_mean": float(np.mean(contact_z)) if contact_z else float("nan"),
+        "outside_fraction": float(np.mean(outside)) if outside else float("nan"),
+        "pelvis_x_range": float(np.nanmax(pelvis[:, 0]) - np.nanmin(pelvis[:, 0])),
+        "pelvis_y_range": float(np.nanmax(pelvis[:, 1]) - np.nanmin(pelvis[:, 1])),
+        "pelvis_z_mean": float(np.nanmean(pelvis[:, 2])),
+        "yaw_deg": float(np.degrees(yaw)),
+    }
+    print("-" * 80)
+    print("=== Ground-plane (DLT2D) Alignment Complete ===")
+    print(f"Frames placed: {n}/{len(frames_3d)}" + (f"  skipped: {skipped}" if skipped else ""))
+    print(
+        f"Stance-foot XY vs H (m): mean={stats['foot_xy_err_m_mean']:.4f} "
+        f"p95={stats['foot_xy_err_m_p95']:.4f}   stance foot |Z| (m): {extra['contact_z_mean']:.4f}"
+    )
+    print(
+        f"Pelvis ranges (m): ML(X)={extra['pelvis_x_range']:.2f}  AP(Y)={extra['pelvis_y_range']:.2f}"
+        f"  height Z mean={extra['pelvis_z_mean']:.2f}"
+    )
+    if np.isfinite(extra["outside_fraction"]):
+        print(
+            f"Anchors outside the calibrated rectangle: {extra['outside_fraction'] * 100:.0f}% "
+            "(H extrapolates there; accuracy drops with distance from the control points)"
+        )
+    print(
+        f"Eye height {extra['eye_height_m']:.3f} m -> stature {extra['stature_from_eye_m']:.3f} m; "
+        f"thigh+shank {extra['leg_thigh_shank_m']:.3f} m"
+    )
+    for key, label in (("eye_err", "eye height"), ("leg_err", "thigh+shank")):
+        if key in sanity:
+            ok = abs(sanity[key]) <= SANITY_TOLERANCE
+            print(
+                f"Sanity {label} vs subject height: {sanity[key] * 100:+.1f}% "
+                + ("[OK]" if ok else "[yellow][REVIEW: > 5 %][/yellow]")
+            )
+
+    return _write_outputs(
+        world,
+        frames_arr.tolist(),
+        rotvecs_arr,
+        translations_arr,
+        scales_arr,
+        output_directory,
+        point_rate=float(point_rate),
+        smooth_hz=float(smooth_hz) if smoothed else 0.0,
+        stats=stats,
+        mono3d_path=mono3d_path,
+        homographies_path=dlt2d_path,
+        ref3d_path=Path(ref2d_path).expanduser().resolve() if ref2d_path else None,
+        pixels_path=Path(pixels_path).expanduser().resolve() if pixels_path else None,
+        skeleton_json_path=skeleton_json_path,
+        origins=np.stack([r["origin"] for r in rows]),
+        mesh_source_dir=Path(mesh_source_dir).expanduser().resolve()
+        if mesh_source_dir
+        else run_dir,
+        export_mesh=export_mesh,
+        expected_height_m=float(expected_height_m) if expected_height_m else None,
+        smooth_config_path=Path(smooth_config_path).expanduser().resolve()
+        if smooth_config_path
+        else None,
+        gui=gui,
+        calibration_label=".dlt2d (floor DLT2D)",
+        ground_extra=extra,
     )
 
 
@@ -1410,7 +1990,35 @@ def build_arg_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--mono3d", type=Path, help="Camera-frame *_mhr70_rec3d*.csv")
     parser.add_argument("--pixels", type=Path, help="Matching *_markers*.csv (2D pixels)")
-    parser.add_argument("--homographies", type=Path, help="homographies.npz from Planar Geo")
+    parser.add_argument(
+        "--homographies", type=Path, help="homographies.npz from Planar Geo (or a .dlt2d)"
+    )
+    parser.add_argument("--dlt2d", type=Path, help="Floor .dlt2d (world metres -> pixel)")
+    parser.add_argument("--ref2d", type=Path, help="Floor .ref2d control points (metres)")
+    parser.add_argument("--camera-csv", type=Path, help="*_sam3dinov3_camera.csv (focal)")
+    parser.add_argument("--focal-px", type=float, help="Force the focal length (px)")
+    parser.add_argument(
+        "--focal-source",
+        choices=("auto", "homography", "camera"),
+        default="auto",
+        help="DLT2D mode focal: auto = homography fit when well conditioned",
+    )
+    parser.add_argument("--image-size", type=int, nargs=2, metavar=("W", "H"))
+    parser.add_argument(
+        "--refine-yaw", action="store_true", help="DLT2D mode: one global yaw refinement"
+    )
+    parser.add_argument(
+        "--stance-speed-mps", type=float, default=DEFAULT_STANCE_SPEED_MPS, help="Stance speed cap"
+    )
+    parser.add_argument(
+        "--stance-height-m", type=float, default=DEFAULT_STANCE_HEIGHT_M, help="Stance height cap"
+    )
+    parser.add_argument(
+        "--heel-height-m", type=float, default=DEFAULT_HEEL_HEIGHT_M, help="Heel keypoint height"
+    )
+    parser.add_argument(
+        "--toe-height-m", type=float, default=DEFAULT_TOE_HEIGHT_M, help="Toe keypoint height"
+    )
     parser.add_argument("--ref3d", type=Path, help="Optional target_calibration.ref3d")
     parser.add_argument("-o", "--output", type=Path, help="Output parent directory")
     parser.add_argument("--fps", type=float, default=DEFAULT_FPS, help="Point rate (Hz)")
@@ -1436,10 +2044,13 @@ def build_arg_parser() -> argparse.ArgumentParser:
         help="Aligned mesh export format",
     )
     parser.add_argument(
+        "--subject-height-m",
         "--expected-height-m",
+        dest="expected_height_m",
         type=float,
-        default=DEFAULT_EXPECTED_HEIGHT_M,
-        help="Stature sanity check only (metres); not fitted",
+        default=None,
+        help="Subject stature (m). DLT2D mode: sets the scale via eye height (0.93 H); "
+        "planar .npz mode: stature sanity check / fallback scale",
     )
     parser.add_argument(
         "--smooth-config",
@@ -1454,6 +2065,8 @@ def build_arg_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None):
     parser = build_arg_parser()
     args = parser.parse_args(argv)
+    if args.dlt2d is not None and args.homographies is None:
+        args.homographies = args.dlt2d
     if args.gui or not any((args.mono3d, args.homographies, args.output)):
         return run_monocular_planar_align_gui()
 
@@ -1485,6 +2098,18 @@ def main(argv: list[str] | None = None):
         expected_height_m=args.expected_height_m,
         smooth_config_path=args.smooth_config,
         gui=False,
+        ground_options={
+            "ref2d_path": args.ref2d,
+            "camera_csv": args.camera_csv,
+            "focal_px": args.focal_px,
+            "focal_source": args.focal_source,
+            "image_size": tuple(args.image_size) if args.image_size else None,
+            "refine_yaw": args.refine_yaw,
+            "stance_speed_mps": args.stance_speed_mps,
+            "stance_height_m": args.stance_height_m,
+            "foot_heel_height_m": args.heel_height_m,
+            "foot_toe_height_m": args.toe_height_m,
+        },
     )
 
 

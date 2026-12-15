@@ -1,0 +1,75 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>vailá - monocular_planar_align</title>
+    <style>
+        body { font-family: Arial, sans-serif; margin: 40px; line-height: 1.6; background: #f8f9fa; color: #212529; }
+        .container { max-width: 860px; margin: 0 auto; background: #fff; padding: 32px; border-radius: 8px; box-shadow: 0 1px 4px rgba(0,0,0,0.08); }
+        h1 { color: #212529; border-bottom: 2px solid #333; padding-bottom: 10px; }
+        h2 { color: #212529; margin-top: 28px; }
+        h3 { color: #212529; margin-top: 18px; }
+        .module-info { background: #e9ecef; padding: 14px 18px; border-radius: 6px; margin: 20px 0; }
+        .module-info p { margin: 6px 0; }
+        table { border-collapse: collapse; width: 100%; margin: 12px 0; font-size: 0.95em; }
+        th, td { border: 1px solid #dee2e6; padding: 10px 12px; text-align: left; }
+        th { background: #e9ecef; }
+        code { background: #e9ecef; padding: 2px 6px; border-radius: 4px; }
+        pre { background: #f1f3f5; padding: 14px; border-radius: 6px; overflow-x: auto; }
+        pre code { background: none; padding: 0; }
+        ul { margin: 10px 0; padding-left: 24px; }
+        .note { background: #fff3cd; border-left: 4px solid #ffc107; padding: 12px 16px; margin: 16px 0; border-radius: 4px; }
+        .footer { margin-top: 36px; padding-top: 20px; border-top: 1px solid #dee2e6; color: #495057; font-size: 0.9em; }
+        .footer a { color: #0d6efd; }
+    </style>
+</head>
+<body>
+<div class="container">
+<h1>monocular_planar_align</h1>
+<h2>Module information</h2>
+<table>
+<tr><th>Field</th><th>Value</th></tr>
+<tr><td><strong>Category</strong></td><td>Processing / Markerless 3D</td></tr>
+<tr><td><strong>File</strong></td><td><code>vaila/monocular_planar_align.py</code></td></tr>
+<tr><td><strong>Version</strong></td><td>0.4.19</td></tr>
+<tr><td><strong>Updated</strong></td><td>15 December 2026</td></tr>
+<tr><td><strong>Author</strong></td><td>Paulo Santiago</td></tr>
+<tr><td><strong>GUI</strong></td><td>Yes — Frame B → <strong>Markerless 3D</strong> → <strong>Monocular → Planar world</strong></td></tr>
+<tr><td><strong>CLI</strong></td><td>Yes</td></tr>
+<tr><td><strong>Runtime</strong></td><td>CPU only; no model weights are loaded</td></tr>
+</table>
+<h2>What problem this solves</h2>
+<p><i>vailá</i> <code>sam3dinov3</code> writes 3D in the <strong>camera frame</strong>. When only the <strong>floor</strong> is calibrated (no <code>.dlt3d</code> volume, no vertical reference), this module places the body on the metric floor frame. Two inputs are accepted:</p>
+<ul>
+<li><code>homographies.npz</code> from <strong>Planar Geo</strong> (per-frame H), or</li>
+<li>a floor <strong><code>.dlt2d</code></strong> (+ <strong><code>.ref2d</code></strong>) built with <i>DLT/REC 2D-3D</i> (one H for a fixed camera).</li>
+</ul>
+<h2>Floor DLT2D mode (<code>--dlt2d</code>)</h2>
+<ol>
+<li><code>.dlt2d</code> → <code>H = [[L1,L2,L3],[L4,L5,L6],[L7,L8,1]]</code> (world X,Y metres → pixel). The <code>.ref2d</code> control points are reprojected as a check (a warning is printed above 3 px).</li>
+<li><strong>Camera pose from H + focal.</strong> The default-FOV focal written by SAM 3D Body (e.g. 2203 px) is usually wrong; the focal is fitted from H (<code>r1 ⟂ r2</code>, <code>|r1| = |r2|</code>) and used when well conditioned (<code>--focal-source auto</code>). The floor normal <code>r1 × r2</code> is the <strong>vertical</strong>, so camera tilt is corrected (no &quot;camera Y is up&quot; assumption).</li>
+<li><strong>Only feet in stance</strong> anchor the placement (foot low and slow). A raised foot projects further along depth through H⁻¹ (parallax), which corrupts AP/ML. Heel/toe keypoints are mapped on the plane they really lie on (<code>Z = --heel-height-m / --toe-height-m</code>), not Z = 0: with a 1.2 m camera at 7 m a 4 cm heel would otherwise shift AP by about 25 cm.</li>
+<li><strong>Rotation is fixed by the camera pose</strong>; one global scale and a per-frame translation are solved (translation interpolated across swing). <code>--refine-yaw</code> adds one global yaw correction.</li>
+<li><strong>Global scale = subject height.</strong> Pass <code>--subject-height-m</code> (the GUI asks for it): scale = <code>0.93 · H / mono eye height</code>. The heel span through H is only a cross-check (poorly conditioned with a low camera; it gave eyes at 2.08 m for a 1.70 m subject); a warning appears when they differ by more than 10 %. <strong>Without a height the native SAM 3D Body scale (s = 1.0) is kept</strong> (explicit warning); the heel span never drives the scale. The GUI asks for the height right after the <code>.dlt2d</code>/<code>.ref2d</code>, and every run prints a build banner (<code>monocular_planar_align v0.4.19 · 15 Dec 2026</code>).</li>
+<li><strong>Sanity report:</strong> eye height, stature from eyes and thigh+shank length versus the subject height (<code>[OK]</code> within 5 %).</li>
+</ol>
+<p>In the GUI, picking a <code>.dlt2d</code> makes <i>vailá</i> use the <code>.ref2d</code> with the same name next to it (or ask for it); no <code>.ref3d</code> is needed in this mode.</p>
+<p><code>.ref2d</code> points must be <strong>counter-clockwise seen from above</strong> (X → Y); otherwise the camera lands below the floor and the run stops with an explicit message (left/right would be mirrored).</p>
+<h2>CLI</h2>
+<pre><code>uv run --no-sync python -m vaila.monocular_planar_align \
+  --mono3d  id_01_mhr70_rec3d.csv --pixels id_01_markers.csv \
+  --dlt2d   calib/x_markers_1_line.dlt2d --ref2d calib/x_markers_1_line.ref2d \
+  --fps 59.94 -o ./out</code></pre>
+<p>Optional: <code>--subject-height-m 1.70</code>, <code>--camera-csv</code>, <code>--focal-px</code>, <code>--focal-source {auto,homography,camera}</code>, <code>--image-size W H</code>, <code>--refine-yaw</code>, <code>--stance-speed-mps</code> (0.3), <code>--stance-height-m</code> (0.04), <code>--heel-height-m</code> (0.04), <code>--toe-height-m</code> (0.02).</p>
+<h2>Outputs</h2>
+<p><code>processed_monocular_planar_&lt;timestamp&gt;/</code>: <code>.csv</code> / <code>.3d</code>, <code>_m.c3d</code> / <code>_mm.c3d</code>, <code>.bvh</code>, <code>_alignment.csv</code>, Blender companion script, <code>README_monocular_planar_align.txt</code> (focal, camera height/pitch, scale source, stance %, pelvis ML/AP ranges, anchors outside the calibrated rectangle).</p>
+<h2>Caveats</h2>
+<ul>
+<li>AP accuracy falls with distance from the control points and with a low camera (1 px ≈ several cm of depth); keep the calibration rectangle around the walking path.</li>
+<li>Body proportions still come from the monocular network; only scale, translation (and optional yaw) are solved.</li>
+<li>Prefer <code>monocular_dlt_align</code> when a real non-coplanar <code>.dlt3d</code> exists.</li>
+</ul>
+</div>
+</body>
+</html>

@@ -6,7 +6,7 @@ Author: Paulo Roberto Pereira Santiago
 Email: paulosantiago@usp.br
 GitHub: https://github.com/vaila-multimodaltoolbox/vaila
 Creation Date: 07 October 2024
-Update Date: 14 December 2026
+Update Date: 15 December 2026
 Version: 0.4.19
 
 Example of usage:
@@ -364,7 +364,7 @@ if platform.system() == "Darwin":  # macOS
         pass
 
 text = r"""
-    vailá - 14.Dec.2026 v0.4.19 (Python 3.12.16)
+    vailá - 15.Dec.2026 v0.4.19 (Python 3.12.16)
                                              o
                                 _,  o |\  _,/
                           |  |_/ |  | |/ / |
@@ -484,7 +484,7 @@ class Vaila(tk.Tk):
 
         """
         super().__init__(className="vaila")
-        self.title("vailá - 14.Dec.2026 v0.4.19 (Python 3.12.16)")
+        self.title("vailá - 15.Dec.2026 v0.4.19 (Python 3.12.16)")
         self._main_canvas: tk.Canvas | None = None
         self._scrollable_frame: tk.Frame | None = None
         self._canvas_window_id: int | None = None
@@ -2314,7 +2314,7 @@ class Vaila(tk.Tk):
                 "Markerless 3D",
                 "Monocular -> Planar world",
                 "uv run --no-sync python -m vaila.monocular_planar_align",
-                note="place monocular 3D on a metric floor via Planar Geo homographies.npz",
+                note="place monocular 3D on a metric floor via Planar Geo homographies.npz or a floor .dlt2d + .ref2d",
             )
             self.monocular_planar_align()
 
@@ -4176,10 +4176,10 @@ class Vaila(tk.Tk):
         print("\n" + "=" * 60)
         print("Launching: vaila.monocular_planar_align")
         print(">> Equivalent launch CLI: uv run --no-sync python -m vaila.monocular_planar_align")
-        print("Features: camera-frame -> tatame/floor frame via homographies.npz,")
-        print("          similarity (s, R, T) from foot pixels through H_inv,")
+        print("Features: camera-frame -> tatame/floor frame via homographies.npz OR a")
+        print("          floor .dlt2d/.ref2d (camera tilt from H, stance-foot anchoring),")
         print("          writes CSV/.3d/C3D/BVH + optional aligned mesh.")
-        print("Runtime: CPU only; needs Planar Geo H (no .dlt3d required).")
+        print("Runtime: CPU only; needs Planar Geo H or floor DLT2D (no .dlt3d required).")
         print("=" * 60 + "\n")
         run_vaila_module(
             "vaila.monocular_planar_align",

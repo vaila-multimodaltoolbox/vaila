@@ -8,7 +8,7 @@
 
 [Project documentation](../../docs/index.md) · [GitHub](https://github.com/vaila-multimodaltoolbox/vaila) · [README](../../README.md)
 
-**Documented topics:** 151 | **Categories:** 7 | **Generated on:** 14/12/2026 (v0.4.19)
+**Documented topics:** 152 | **Categories:** 7 | **Generated on:** 15/12/2026 (v0.4.19)
 
 This page lists every help topic under `vaila/help/` with links to HTML and Markdown.
 
@@ -120,7 +120,7 @@ This page lists every help topic under `vaila/help/` with links to HTML and Mark
 - **yolov26track** — This script performs object detection and tracking on video files using the YOLO model v26 (latest version), with integrated pose estimation capabilities. It...
   - [HTML](yolov26track.html) · [Markdown](yolov26track.md)
 
-## Processing (26)
+## Processing (27)
 
 - **chessboard_calib** — Calibrates one or several cameras from chessboard videos (one video per camera, same session) and exports what vailá needs for 3D reconstruction. One video i...
   - [HTML](chessboard_calib.html) · [Markdown](chessboard_calib.md)
@@ -148,6 +148,8 @@ This page lists every help topic under `vaila/help/` with links to HTML and Mark
   - [HTML](modifylabref.html) · [Markdown](modifylabref.md)
 - **monocular_dlt_align** — What problem this solves
   - [HTML](monocular_dlt_align.html) · [Markdown](monocular_dlt_align.md)
+- **monocular_planar_align** — What problem this solves
+  - [HTML](monocular_planar_align.html) · [Markdown](monocular_planar_align.md)
 - **quickmeasure** — Kinovea-style on-image calibration and measurement engine for getpixelvideo.py. The host UI splits into two toolbar modes:
   - [HTML](quickmeasure.html) · [Markdown](quickmeasure.md)
 - **readc3d_export** — This script processes .c3d files, extracting marker data, analog data, events, and points residuals, and saves them into CSV files. It also allows the option...
@@ -303,7 +305,7 @@ This page lists every help topic under `vaila/help/` with links to HTML and Mark
 
 ## Visualization (7)
 
-- **blender_viz** — Opens a rec3d run or a Visualize ID folder in Blender. Camera-frame meshes (+Y down) stand up on Z; a lab DLT run stays as written.
+- **blender_viz** — Opens a rec3d reconstruction in Blender with the animation already imported and the scene already configured. It replaces the manual routine of launching Ble...
   - [HTML](blender_viz.html) · [Markdown](blender_viz.md)
 - **plotting** — This Python script provides tools for visualizing orthonormal bases in 3D using both matplotlib and plotly. It is particularly useful for visualizing biomech...
   - [HTML](plotting.html) · [Markdown](plotting.md)
