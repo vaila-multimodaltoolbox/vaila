@@ -142,7 +142,7 @@
 <body>
 
     <h1>Dynamic Hardware Optimization & GPU Diagnostics</h1>
-    <p><em>Version: 0.4.19 · Updated: 14 December 2026</em></p>
+    <p><em>Version: 0.4.19 · Updated: 15 December 2026</em></p>
 
     <p><span class="vaila-brand">vailá</span> is designed to adapt intelligently to the hardware it runs on. Whether you
         are using a high-end workstation with an RTX 4090 or a sleek laptop with limited graphic memory, the toolbox
@@ -191,11 +191,11 @@
                 <td>CUDA + TensorRT (profile HIGH)</td>
             </tr>
             <tr>
-                <td>Apple Silicon (macOS)</td>
-                <td>unified</td>
-                <td>Supported without CUDA</td>
-                <td><strong>does not run</strong> (SAM 3, Sapiens2 and SAM 3D Body need CUDA)</td>
-                <td>YOLO on Metal/MPS; MediaPipe on CPU</td>
+                <td>Apple Silicon (M1 to M6), macOS 14 or newer</td>
+                <td>unified (16 GiB and up)</td>
+                <td>Supported without CUDA; the installer stops on macOS 13 and earlier, and on Intel Macs</td>
+                <td><strong>does not run</strong> (SAM 3, Sapiens2 and SAM 3D Body need CUDA, even with 128 GiB)</td>
+                <td>YOLO on Metal/MPS (batch defaults by unified memory, estimates not measured yet); MediaPipe on CPU. Measured: not yet on any Mac</td>
             </tr>
             <tr>
                 <td>AMD / Intel GPU</td>

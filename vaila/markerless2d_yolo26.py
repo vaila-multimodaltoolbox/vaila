@@ -6,8 +6,8 @@ Author: Paulo Roberto Pereira Santiago
 Email: paulosantiago@usp.br
 GitHub: https://github.com/vaila-multimodaltoolbox/vaila
 Creation Date: 4 May 2026
-Update Date: 4 May 2026
-Version: 0.1.0
+Update Date: 15 December 2026
+Version: 0.4.19
 
 Description:
 This script performs standalone 2D markerless analysis using YOLOv26 (YOLOv11-Pose)
@@ -43,8 +43,18 @@ from tkinter import filedialog, messagebox, simpledialog, ttk
 
 import cv2
 import numpy as np
-import torch
-from ultralytics import YOLO
+
+try:
+    from .apple_silicon import configure_mps_env
+except ImportError:  # standalone execution
+    from apple_silicon import configure_mps_env  # ty: ignore[unresolved-import]
+
+# Apple Silicon: fall back to the CPU for MPS operators that are not implemented yet.
+# Must run before torch is imported. Does nothing on other platforms.
+configure_mps_env()
+
+import torch  # noqa: E402
+from ultralytics import YOLO  # noqa: E402
 
 # Standard 17 COCO Keypoints for YOLO Pose
 KEYPOINT_NAMES = [

@@ -5,7 +5,7 @@ Authors: Paulo Santiago
 Email: paulosantiago@usp.br
 GitHub: https://github.com/vaila-multimodaltoolbox/vaila
 Creation Date: 12 December 2026
-Update Date: 12 December 2026
+Update Date: 15 December 2026
 Version: 0.4.19
 
 Description:
@@ -330,7 +330,12 @@ def _host_ram_gib() -> tuple[float | None, float | None]:
 
 
 def detect_hardware() -> dict[str, Any]:
-    """Describe this machine. Works without torch, without nvidia-smi and without a GPU."""
+    """Describe this machine. Works without torch, without nvidia-smi and without a GPU.
+
+    On an Apple Silicon Mac there is no CUDA GPU: the chip (e.g. ``Apple M2 Max``) is stored as
+    the GPU name, the unified memory as ``total_gib``, ``sm`` is ``mps`` and ``backend`` is
+    ``mps``. ``cuda`` stays False, so SAM 3 (CUDA only) is never planned on a Mac.
+    """
     gpus = _query_nvidia_smi() or _probe_torch_gpus() or []
     idx = _visible_gpu_index()
     gpu = gpus[idx] if 0 <= idx < len(gpus) else None
@@ -340,11 +345,21 @@ def detect_hardware() -> dict[str, Any]:
     if cuda_ver is None and torch_mod is not None:
         cuda_ver = getattr(getattr(torch_mod, "version", None), "cuda", None)
     ram_total, ram_avail = _host_ram_gib()
-    return {
+    apple = None if gpu is not None else _apple_info()
+    if apple is not None:
+        backend = "mps"
+        gpu_name, sm, total = apple["chip"], "mps", apple["unified_gib"]
+    else:
+        backend = "cuda" if gpu is not None else "cpu"
+        gpu_name = gpu["gpu_name"] if gpu else None
+        sm = gpu["sm"] if gpu else None
+        total = gpu["total_gib"] if gpu else 0.0
+    hw = {
         "cuda": gpu is not None,
-        "gpu_name": gpu["gpu_name"] if gpu else None,
-        "sm": gpu["sm"] if gpu else None,
-        "total_gib": gpu["total_gib"] if gpu else 0.0,
+        "backend": backend,
+        "gpu_name": gpu_name,
+        "sm": sm,
+        "total_gib": total,
         "free_gib": gpu["free_gib"] if gpu else None,
         "n_gpus": len(gpus),
         "driver": gpu["driver"] if gpu else None,
@@ -356,6 +371,29 @@ def detect_hardware() -> dict[str, Any]:
         "platform": platform.platform(),
         "python": platform.python_version(),
     }
+    if apple is not None:
+        hw["apple"] = {
+            "macos": apple["macos_version"],
+            "chip_family": apple["chip_family"],
+            "mps_available": apple["mps_available"],
+        }
+    return hw
+
+
+def _apple_info() -> dict[str, Any] | None:
+    """Apple Silicon description, or None on any other machine (never raises)."""
+    try:
+        from . import apple_silicon as asi
+    except ImportError:  # standalone execution
+        import apple_silicon as asi  # ty: ignore[unresolved-import]
+    try:
+        info = asi.detect_apple_silicon()
+    except Exception:
+        return None
+    if not info.get("is_apple_silicon"):
+        return None
+    info["chip_family"] = asi.chip_family(info.get("chip"))
+    return info
 
 
 def vram_class(total_gib: float | None) -> str:
@@ -684,6 +722,22 @@ def recommend_batch(
     if table is None:
         raise ValueError(f"unknown task {task!r}; known: {', '.join(sorted(BATCH_DEFAULTS))}")
     hw = hw if hw is not None else detect_hardware()
+    if hw.get("backend") == "mps" and task == "yolo":
+        try:
+            from . import apple_silicon as asi
+        except ImportError:  # standalone execution
+            import apple_silicon as asi  # ty: ignore[unresolved-import]
+
+        limits = asi.yolo_limits(hw.get("total_gib"))
+        return {
+            "task": task,
+            "batch": limits["batch"],
+            "vram_class": limits["class"],
+            "source": "class-default",
+            "reason": (
+                f"Apple unified-memory class {limits['class']} GiB (estimate, not measured yet)"
+            ),
+        }
     cls = vram_class(hw.get("total_gib"))
     return {
         "task": task,
@@ -707,6 +761,14 @@ def _summary(hw: dict[str, Any]) -> str:
         lines.append(
             f"GPU: {hw['gpu_name']} ({hw['sm'] or 'sm ?'}), {hw['total_gib']:.1f} GiB total{free}, "
             f"driver {hw['driver'] or '?'}, {hw['n_gpus']} GPU(s), class {vram_class(hw['total_gib'])}"
+        )
+    elif hw.get("backend") == "mps":
+        apple = hw.get("apple") or {}
+        lines.append(
+            f"Apple silicon: {hw['gpu_name']}, {hw['total_gib']:g} GiB unified memory, "
+            f"macOS {apple.get('macos') or '?'}, MPS "
+            f"{'available' if apple.get('mps_available') else 'not reported yet'} "
+            "(SAM 3 / Sapiens2 / SAM 3D Body need CUDA; YOLO runs on MPS)"
         )
     else:
         lines.append(NO_GPU_MESSAGE)
