@@ -6,8 +6,8 @@ Author: Paulo Roberto Pereira Santiago
 Email: paulosantiago@usp.br
 GitHub: https://github.com/vaila-multimodaltoolbox/vaila
 Creation Date: 18 February 2025
-Update Date: 24 September 2026
-Version: 0.4.5
+Update Date: 15 December 2026
+Version: 0.4.19
 
 Description:
     This script performs object detection and tracking on video files using the YOLO model v26.
@@ -119,9 +119,19 @@ from typing import Any, cast
 import cv2
 import numpy as np
 import pandas as pd
-import torch
-import yaml
-from rich import print
+
+try:
+    from .apple_silicon import configure_mps_env
+except ImportError:  # standalone execution
+    from apple_silicon import configure_mps_env  # ty: ignore[unresolved-import]
+
+# Apple Silicon: fall back to the CPU for MPS operators that are not implemented yet.
+# Must run before torch is imported. Does nothing on other platforms.
+configure_mps_env()
+
+import torch  # noqa: E402
+import yaml  # noqa: E402
+from rich import print  # noqa: E402
 
 try:
     from .dialogsuser import ask_output_directory

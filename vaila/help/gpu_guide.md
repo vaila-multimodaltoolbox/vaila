@@ -1,7 +1,7 @@
 # Dynamic Hardware Optimization & GPU Diagnostic Guide
 
 Version: 0.4.19  
-Updated: 14 December 2026
+Updated: 15 December 2026
 
 *vailá* is designed to adapt intelligently to the hardware it runs on. Whether you are using a high-end workstation with an RTX 4090 or a sleek laptop with limited graphic memory, the toolbox automatically configures itself for the best possible performance.
 
@@ -17,7 +17,7 @@ Which GPU runs what, and how far each one has been validated. Only the RTX 4090 
 | RTX 3090 | 24 GiB | Supported, **not yet measured** | predicted like the 4090 (chunk about 217, peak about 10.9 GiB); expected to be slower | CUDA + TensorRT |
 | RTX 5090 | 32 GiB | Supported, **not yet measured** | predicted chunk about 340 frames, peak about 14.4 GiB; needs driver 580+ and the `cuda` group (CUDA 13.0, sm_120) | CUDA + TensorRT |
 | RTX 5050 laptop | 8 GiB | **To be validated** | predicted chunks of about 20 frames (floor 16), peak about 5.4 GiB with ~7 GiB free; slower, and close to the limit if the desktop uses more VRAM | CUDA + TensorRT (profile HIGH) |
-| Apple Silicon (macOS) | unified | Supported without CUDA | **does not run** (SAM 3, Sapiens2 and SAM 3D Body need CUDA) | YOLO on Metal/MPS; MediaPipe on CPU |
+| Apple Silicon (M1 to M6), macOS 14 or newer | unified (16 GiB and up) | Supported without CUDA; the installer stops on macOS 13 and earlier, and on Intel Macs | **does not run** (SAM 3, Sapiens2 and SAM 3D Body need CUDA, even with 128 GiB) | YOLO on Metal/MPS (batch defaults by unified memory, estimates not measured yet); MediaPipe on CPU. Measured: not yet on any Mac |
 | AMD / Intel GPU | any | CPU only | **does not run** | CPU (AMD ROCm only if you install the ROCm PyTorch yourself; *vailá* does not ship a ROCm group) |
 
 Notes:

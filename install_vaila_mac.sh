@@ -23,7 +23,7 @@
 #                                                                                       #
 # Author: Prof. Dr. Paulo R. P. Santiago                                                #
 # Creation: 20 November 2025                                                            #
-# Update: 14 December 2026
+# Update: 15 December 2026
 # Version: 0.4.19
 # OS: macOS (Apple Silicon or Intel)                                                    #
 #########################################################################################
@@ -616,6 +616,30 @@ echo "Selecting pyproject.toml configuration..."
 ARCH=$(uname -m)
 USE_METAL=false
 
+# Support floor: the PyTorch 2.13 and mediapipe 1.x wheels in uv.lock are built for Apple
+# Silicon (arm64) on macOS 14 or newer. Stop early with a clear message instead of a failed sync.
+MACOS_VERSION=$(sw_vers -productVersion 2>/dev/null || echo "unknown")
+MACOS_MAJOR=${MACOS_VERSION%%.*}
+if [[ "$ARCH" != "arm64" ]]; then
+    echo ""
+    echo "Intel Mac (x86_64) is not supported by this vailá release."
+    echo "The PyTorch 2.13 and mediapipe 1.x wheels are published for Apple Silicon only."
+    echo "Use an Apple Silicon Mac (M1 or newer) on macOS 14 or newer, or run the CPU-only"
+    echo "tools from a Linux/Windows machine."
+    exit 1
+fi
+if [[ "$MACOS_MAJOR" =~ ^[0-9]+$ ]] && (( MACOS_MAJOR < 14 )); then
+    echo ""
+    echo "macOS $MACOS_VERSION detected. vailá needs macOS 14 (Sonoma) or newer for the PyTorch wheel."
+    echo "Update macOS (System Settings > General > Software Update), then run this installer again."
+    exit 1
+fi
+
+# Chip and unified memory, shown once so the user can check what the installer sees.
+MAC_CHIP=$(sysctl -n machdep.cpu.brand_string 2>/dev/null || echo "Apple silicon")
+MAC_MEM_GIB=$(( $(sysctl -n hw.memsize 2>/dev/null || echo 0) / 1073741824 ))
+echo "Detected: $MAC_CHIP, ${MAC_MEM_GIB} GiB unified memory, macOS $MACOS_VERSION."
+
 if [[ "$ARCH" == "arm64" ]]; then
     echo "Apple Silicon detected. Use Metal/MPS acceleration? [Y/n]"
     read metal_choice
@@ -817,7 +841,9 @@ if [[ "$USE_FIFA_EXTRA" == true ]]; then
 fi
 
 if [[ "$ARCH" == "arm64" ]]; then
-    echo "Apple Silicon: PyTorch can use MPS (Metal) when available; otherwise it falls back to CPU."
+    echo "Apple Silicon: YOLO uses MPS (Metal) when available; MediaPipe runs on the CPU."
+    echo "SAM 3, Sapiens2 and SAM 3D Body need NVIDIA CUDA and are not available on this Mac."
+    echo "See vaila/help/gpu_guide.md (GPU support matrix)."
 fi
 
 # Install pycairo
