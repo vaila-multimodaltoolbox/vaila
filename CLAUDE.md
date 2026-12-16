@@ -420,15 +420,19 @@ official `cameras/*.npz`.
 
 Specs, common shortcuts like `/check`, `/new-module`, `/debug` (safe File Manager / downloader diagnosis — `.agents/skills/debug/SKILL.md`).
 
-### Orchestrator mode (`orq deus`)
+### Modo multiagente (Orquestrador Opus + Executores Haiku)
 
-Global kit (`~/.claude/agents/orquestrador.md`, `executor.md`, skill `auto-improve`, command `orq`, all linked from `NeuroDream-Inception/kit-orquestrador`). Open it from the repo root with `orq deus` (Fable orchestrator + Sonnet executors, compaction 60 %, effort max) or `orq fable sonnet` / `orq opus haiku`. The orchestrator has no Bash or Edit: it plans, delegates, audits; executors do the work. Rules every executor prompt must carry in this repo:
+Agentes do projeto: `.claude/agents/orquestrador.md` (`model: opus`) e `.claude/agents/executor.md` (`model: haiku`). Skill: `.claude/skills/auto-aprimoramento/SKILL.md`. Memória local (gitignored): `memoria/CONTEXTO.md`, `memoria/APRENDIZADOS.md`.
 
-- **CUDA machine:** `uv run --no-sync` only; never `uv sync`, a bare `uv run` or `uv lock --upgrade` (see Platform-Specific Configuration).
-- **At most 3 executors at once, one writer per file.** `vaila/getpixelvideo.py` is ~20 000 lines; `pyproject.toml`, `uv.lock`, `README.md`, `CLAUDE.md` are single-writer. Only one executor at a time runs the full `pytest tests/` or the GUI window tests: parallel load made them time out (2026-11-18, load ~9).
-- **Git:** executors work on a branch, never on `main`, and never run `commit`, `push`, `tag` or `stash`, nor delete user data, unless the user asked and the prompt says so. Never touch `stash@{0}`.
-- **A subtask that edits a `.py`** lists the metadata checklist above (header Update/Version, README date, help `.md`/`.html`, index) plus `ruff check`, `ruff format --check` and `ty` on the touched files as acceptance criteria.
-- **Lessons:** `memoria/aprendizados.md` (local, gitignored); general rules go to the `auto-improve` skill, repo rules here or in `docs/`.
+- **Padrão:** o agente principal atua como Orquestrador (Opus, esforço alto): lê `memoria/CONTEXTO.md` e `memoria/APRENDIZADOS.md`, consulta `graphify query`, quebra em subtarefas independentes (arquivo-alvo, aceite, comando) e revisa entregas. Implementação, edição, buscas extensas, testes e lint vão em paralelo para `executor`.
+- **Paralelismo:** no máx. 3 executores, um escritor por arquivo. Escritor único: `vaila/getpixelvideo.py` (~20 000 linhas), `pyproject.toml`, `uv.lock`, `README.md`, `CLAUDE.md`. Só um executor por vez roda `pytest tests/` completo ou testes de janela GUI.
+- **Loop de verificação:** executor não encerra sem validação objetiva (ruff, ty, pytest direcionado ou checagem de saída); corrige até passar ou 5 iterações; devolve só `PASS|FAIL`, arquivos, comando, erro bloqueante.
+- **Contexto:** compactar (`/compact`) ~40 % da janela em tarefas normais, ~60 % em tarefas grandes/multi-arquivo (`env.CLAUDE_AUTOCOMPACT_PCT_OVERRIDE` em `.claude/settings.json`; trocar `"40"` ↔ `"60"` e reiniciar a sessão). Antes de compactar, gravar estado, arquivos alterados, pendências e decisões em `memoria/CONTEXTO.md`.
+- **Autoaprimoramento:** erro recorrente, armadilha de ambiente ou correção não trivial → registrar em `memoria/APRENDIZADOS.md` e refinar a skill `auto-aprimoramento` (ou criar `.claude/skills/<nome>/SKILL.md`).
+- **CUDA:** só `uv run --no-sync`; nunca `uv sync`, `uv run` puro ou `uv lock --upgrade` (ver Platform-Specific Configuration).
+- **Git:** executores trabalham em branch, nunca em `main`, sem `commit`, `push`, `tag`, `stash`, sem apagar dados do usuário, salvo pedido explícito. Nunca tocar `stash@{0}`.
+- **Subtarefa que edita `.py`:** checklist de metadata acima (header Update/Version, data do README, help `.md`/`.html`, índice) + `ruff check`, `ruff format --check`, `ty`.
+- **Comandos reais:** `uv run --no-sync ruff check vaila/ --fix` · `uv run --no-sync ruff format vaila/` · `uv run --no-sync ty check vaila/` · `uv run --no-sync pytest tests/ -v` · app: `uv run --no-sync vaila.py`.
 
 <!-- ai-memory:start -->
 ## Long-term memory (ai-memory)
