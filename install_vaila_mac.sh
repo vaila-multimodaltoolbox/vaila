@@ -23,9 +23,9 @@
 #                                                                                       #
 # Author: Prof. Dr. Paulo R. P. Santiago                                                #
 # Creation: 20 November 2025                                                            #
-# Update: 15 December 2026
-# Version: 0.4.19
-# OS: macOS (Apple Silicon or Intel)                                                    #
+# Update: 15 December 2026                                                              #
+# Version: 0.4.19                                                                       #
+# OS: macOS 14+ on Apple Silicon (M1 to M6); Intel Macs are not supported               #
 #########################################################################################
 
 set -e  # Exit on error
@@ -277,7 +277,7 @@ PYTHON_SCRIPT
             echo "  [1] Local only (~/Applications) - Recommended, no admin password"
             echo "  [2] System-wide (/Applications) - all users, requires admin password (sudo)"
             echo "---------------------------------------------"
-            printf "Choose an option [1-2] (default: 1): "
+            printf "App shortcut location [1-2] (default: 1): "
             read -r APP_PATH_OPTION
             APP_PATH_OPTION=${APP_PATH_OPTION:-1}
             if [[ "$APP_PATH_OPTION" == "2" ]]; then
@@ -406,8 +406,8 @@ echo "Install Location Selection"
 echo "  [1] Current Directory ($PORTABLE_TARGET) - Local/Portable - Recommended"
 echo "  [2] User Profile (~/vaila)"
 echo "---------------------------------------------"
-printf "Choose an option [1-2] (default: 1): "
-read INSTALL_LOC_OPTION
+printf "Install location [1-2] (default: 1): "
+read -r INSTALL_LOC_OPTION
 INSTALL_LOC_OPTION=${INSTALL_LOC_OPTION:-1}
 
 if [[ "$INSTALL_LOC_OPTION" == "2" ]]; then
@@ -642,8 +642,10 @@ echo "Detected: $MAC_CHIP, ${MAC_MEM_GIB} GiB unified memory, macOS $MACOS_VERSI
 
 if [[ "$ARCH" == "arm64" ]]; then
     echo "Apple Silicon detected. Use Metal/MPS acceleration? [Y/n]"
-    read metal_choice
-    USE_METAL=$([[ "$metal_choice" != "n" && "$metal_choice" != "N" ]])
+    read -r metal_choice
+    if [[ "$metal_choice" != "n" && "$metal_choice" != "N" ]]; then
+        USE_METAL=true
+    fi
 else
     echo "Intel Mac detected. Using CPU-only configuration."
 fi
@@ -994,7 +996,7 @@ if [[ "${INSTALL_PATH_CHOICE:-local}" == "applications" ]]; then
     echo "4. App bundle: Launchpad, Spotlight, /Applications/vaila.app, or ~/Applications/vaila.app"
 else
     echo "4. App bundle: Launchpad, Spotlight, or ~/Applications/vaila.app (local-only; re-run and choose"
-    echo "   option [2] at the App Shortcut Location prompt to also add /Applications/vaila.app)"
+    echo "   option [2] at the App shortcut location prompt to also add /Applications/vaila.app)"
 fi
 echo ""
 
