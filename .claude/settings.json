@@ -1,4 +1,30 @@
 {
+  "env": {
+    "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE": "40"
+  },
+  "permissions": {
+    "allow": [
+      "Read",
+      "Bash(uv run --no-sync ruff *)",
+      "Bash(uv run --no-sync ty *)",
+      "Bash(uv run --no-sync pytest *)",
+      "Bash(git status *)",
+      "Bash(git diff *)",
+      "Bash(git log *)",
+      "Bash(graphify *)",
+      "Edit(memoria/**)",
+      "Write(memoria/**)"
+    ],
+    "deny": [
+      "Bash(git push *)",
+      "Bash(git commit *)",
+      "Bash(git tag *)",
+      "Bash(git stash *)",
+      "Bash(uv sync *)",
+      "Bash(uv lock --upgrade *)",
+      "Bash(rm -rf *)"
+    ]
+  },
   "hooks": {
     "PreToolUse": [
       {
@@ -21,6 +47,21 @@
           }
         ]
       }
+    ],
+    "PreCompact": [
+      {
+        "matcher": "manual|auto",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "echo 'Preserve in summary: current objective, files changed, pending items, decisions; note that memoria/CONTEXTO.md must hold this state (update it right after compaction if stale).'",
+            "timeout": 10
+          }
+        ]
+      }
     ]
+  },
+  "enabledPlugins": {
+    "commit-commands@claude-plugins-official": true
   }
 }
