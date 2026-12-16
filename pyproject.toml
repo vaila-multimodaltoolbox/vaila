@@ -209,7 +209,9 @@ conflicts = [
 ]
 # setuptools: neurokit2 caps setuptools<82, but 84.1.0 fixes GHSA-xmj3-9gf7-h52w.
 # pygame-ce (the `pygame` module) does not use pkg_resources, so 84.x is safe for it.
+# filelock: 4.3.0+ closes the open Dependabot advisories on the 4.2.x lock.
 override-dependencies = [
+    "filelock>=4.3.0",
     "regex>=2025.11.3",
     "setuptools>=84.1.0",
 ]
