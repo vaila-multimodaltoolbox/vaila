@@ -1,0 +1,100 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>vailá - Sync Multi-Rate (two C3D files at different rates)</title>
+  <style>
+    body { font-family: Arial, sans-serif; margin: 36px; line-height: 1.6; background: #f5f5f5; color: #222; }
+    .container { max-width: 980px; margin: auto; background: white; padding: 28px; border-radius: 8px; box-shadow: 0 2px 10px #0002; }
+    h1 { color: #24384d; border-bottom: 3px solid #3498db; padding-bottom: 10px; }
+    h2 { color: #34495e; margin-top: 28px; border-bottom: 2px solid #eee; padding-bottom: 6px; }
+    code { background: #eef1f5; padding: 2px 5px; border-radius: 4px; }
+    pre { background: #f4f6f8; border: 1px solid #dce1e6; padding: 14px; overflow-x: auto; }
+    table { border-collapse: collapse; width: 100%; }
+    th, td { border: 1px solid #dce1e6; padding: 6px 9px; text-align: left; vertical-align: top; }
+    th { background: #eef1f5; }
+    .info { background: #eef6fb; border-left: 4px solid #3498db; padding: 12px 15px; }
+    .ok { background: #edf8f0; border: 1px solid #a9d7b2; padding: 12px 15px; }
+    .footer { margin-top: 40px; padding-top: 20px; border-top: 1px solid #dee2e6; color: #6c757d; font-size: 0.9em; }
+  </style>
+</head>
+<body><div class="container">
+  <h1>Sync Multi-Rate (<code>sync_multirate.py</code>)</h1>
+  <div class="info">
+    <strong>Category:</strong> Processing &nbsp;|&nbsp;
+    <strong>Version:</strong> 0.4.19 &nbsp;|&nbsp; <strong>Updated:</strong> 17 December 2026<br>
+    <strong>GUI:</strong> Frame C → Data Files → <strong>Sync Multi-Rate</strong> (<code>C_A_r2_c3</code>)<br>
+    <strong>CLI:</strong> Yes (<code>uv run vaila/sync_multirate.py</code>)<br>
+    <strong>Author:</strong> Anna Carolina (USP-RP) &amp; <i>vailá</i> team
+  </div>
+
+  <h2>What it does</h2>
+  <p>Synchronizes <strong>two arbitrary <code>.c3d</code> files</strong> captured at <strong>different sampling rates</strong>, for example a markerless monocular reconstruction (240 Hz) against a Vicon capture (200 Hz). Nothing is hard-coded: labels, rates, units and frame counts are read from the selected files. The sync marker of each file is chosen by <strong>label</strong> (<code>LTOE</code>) or <strong>index</strong> (<code>15</code>, 0-based, so it means <code>p15</code>).</p>
+  <ol>
+    <li><strong>Read</strong> both files: labels, X/Y/Z, rate (Hz), frames, duration (s), units.</li>
+    <li><strong>Optional filter:</strong> zero-phase Butterworth low-pass (<code>scipy.signal.filtfilt</code>), default 4th order, 6 Hz. NaN-aware: gaps stay empty.</li>
+    <li><strong>Temporal model</strong> <code>t_A = offset_s + (1 + drift) · t_B</code>:
+      <ul>
+        <li><strong>event pairs</strong> (frame A, frame B): 1 pair gives the offset only. With 2 or more pairs, the linear clock <strong>drift</strong> is also estimated, with the residual error per event in seconds and in frames;</li>
+        <li>or the <strong>X-Corr suggestion</strong> (<code>scipy.signal.correlate</code>) on one marker/axis per file. The median or mean is removed, both signals are resampled to the highest rate, and the peak gets a sub-sample parabolic refinement.</li>
+      </ul></li>
+    <li><strong>Trim.</strong> Start: start of A, start of B, intersection or event 1. End: end of the intersection, or a typed frame of A or B.</li>
+    <li><strong>Resample</strong> to one common rate (A, B or custom) with <code>cubic</code> (CubicSpline, default) or <code>linear</code> interpolation, for both up- and downsampling. Interpolation runs inside each valid segment, so gaps are never bridged. <strong>Both outputs have the same number of frames.</strong></li>
+    <li><strong>Export</strong> to the chosen folder (default <code>synced_&lt;common name&gt;/</code>).</li>
+  </ol>
+
+  <table>
+    <tr><th>Output</th><th>Content</th></tr>
+    <tr><td><code>&lt;A&gt;_sync.c3d</code>, <code>&lt;B&gt;_sync.c3d</code></td><td>synced points; labels, units, ANGLE/FORCE/MOMENT/POWER units and groups, MANUFACTURER, SUBJECTS, a new TRIAL range and a <code>VAILA_SYNC</code> group (offset, drift, original rate)</td></tr>
+    <tr><td><code>&lt;A&gt;_sync.csv</code>, <code>&lt;B&gt;_sync.csv</code></td><td><code>frame, time_s, &lt;label&gt;_X, &lt;label&gt;_Y, &lt;label&gt;_Z, ...</code> (missing = empty)</td></tr>
+    <tr><td><code>sync_report.csv</code></td><td>files, <code>fs_A</code>, <code>fs_B</code>, <code>fs_output</code>, <code>interpolation_method</code>, <code>offset_s</code>, <code>drift</code>, trim start/end (s and frames), final frames, X-corr details, warnings, per-event error table</td></tr>
+    <tr><td><code>sync_plot.png</code></td><td>X and Z of the sync markers (median removed), event lines 1..N, offset, drift, residuals</td></tr>
+  </table>
+  <p>An existing <code>sync_report.csv</code> in the folder makes a new <code>&lt;folder&gt;_YYYYMMDD_HHMMSS</code>, so earlier runs are never overwritten.</p>
+
+  <h2>Conventions</h2>
+  <ul>
+    <li><code>offset_s &gt; 0</code>: frame 0 of B happens <code>offset_s</code> seconds <strong>after</strong> frame 0 of A. A negative value means B started first.</li>
+    <li>Frames are 0-based by default. Use <strong>1-based (Vicon Nexus)</strong> in the GUI or <code>--frame-base 1</code>. Marker indices are 0-based.</li>
+    <li>Points at (0, 0, 0) are treated as missing (<code>--keep-zeros</code> keeps them). Each output keeps its own units.</li>
+    <li>Analog channels (force plates, EMG) are <strong>not</strong> copied to the synced C3D. Their count appears in the report.</li>
+  </ul>
+
+  <h2>GUI</h2>
+  <ol>
+    <li><strong>Files</strong> A and B (<code>Browse...</code>): Hz, frames, duration, units and labels are shown when a file loads.</li>
+    <li><strong>Sync events</strong> table (10 rows, <code>+ row</code> adds more): Event # | Frame File A | Frame File B. You also set the frame numbering, the drift option and the offset source (Event pairs / X-Corr).</li>
+    <li><strong>Auto-Suggest Offset (X-Corr)</strong>: an editable marker combobox per file, the axis, offset removal, the Butterworth filter (order, cutoff), the maximum lag and inverted polarity.</li>
+    <li><strong>Trim</strong> start and end options.</li>
+    <li><strong>Resampling and output</strong>: rate A, B or custom, cubic/linear, Export .c3d and Export .csv, output folder.</li>
+    <li><strong>Preview</strong> (zoomable plot) and <strong>Sync &amp; Export</strong>, which also prints the equivalent CLI command.</li>
+  </ol>
+
+  <h2>CLI</h2>
+<pre><code># GUI
+uv run vaila/sync_multirate.py
+
+# Summary of both files
+uv run vaila/sync_multirate.py --a markerless.c3d --b vicon.c3d --info
+
+# X-corr suggestion only
+uv run vaila/sync_multirate.py --a markerless.c3d --b vicon.c3d --marker-a 15 --marker-b LTOE --axis X --suggest
+
+# Sync with the X-corr offset at the rate of B
+uv run vaila/sync_multirate.py --a markerless.c3d --b vicon.c3d --marker-a 15 --marker-b LTOE \
+    --offset-source xcorr --rate B --output-dir synced_trial
+
+# Event pairs (offset + drift), start at event 1, 100 Hz linear, CSV only
+uv run vaila/sync_multirate.py --a A.c3d --b B.c3d --event 812:280 --event 5120:3870 \
+    --trim-start event1 --rate 100 --method linear --no-c3d</code></pre>
+
+  <h2>Validation</h2>
+  <div class="ok">
+    <code>tests/test_sync_multirate.py</code> uses synthetic files (240 Hz m vs 100 Hz mm, known offset 1.858 s and 200 ppm drift).
+    Pilot markerless <code>#15</code> vs Vicon <code>LTOE</code> (X axis, Butterworth 4th order 6 Hz, median removed): the integer X-corr peak is 446 samples at 240 Hz = <strong>1.858 s</strong> (sub-sample estimate 1.860 s, r = 0.996), which matches the reference delay.
+  </div>
+
+  <div class="footer"><i>vailá</i> — Versatile Anarcho Integrated Liberation Ánalysis</div>
+</div></body>
+</html>
