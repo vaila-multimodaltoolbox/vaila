@@ -8,7 +8,7 @@
 
 [Project documentation](../../docs/index.md) · [GitHub](https://github.com/vaila-multimodaltoolbox/vaila) · [README](../../README.md)
 
-**Documented topics:** 152 | **Categories:** 7 | **Generated on:** 15/12/2026 (v0.4.19)
+**Documented topics:** 153 | **Categories:** 7 | **Generated on:** 17/12/2026 (v0.4.19)
 
 This page lists every help topic under `vaila/help/` with links to HTML and Markdown.
 
@@ -120,7 +120,7 @@ This page lists every help topic under `vaila/help/` with links to HTML and Mark
 - **yolov26track** — This script performs object detection and tracking on video files using the YOLO model v26 (latest version), with integrated pose estimation capabilities. It...
   - [HTML](yolov26track.html) · [Markdown](yolov26track.md)
 
-## Processing (27)
+## Processing (28)
 
 - **chessboard_calib** — Calibrates one or several cameras from chessboard videos (one video per camera, same session) and exports what vailá needs for 3D reconstruction. One video i...
   - [HTML](chessboard_calib.html) · [Markdown](chessboard_calib.md)
@@ -174,6 +174,8 @@ This page lists every help topic under `vaila/help/` with links to HTML and Mark
   - [HTML](reid_markers.html) · [Markdown](reid_markers.md)
 - **sam4dcap_twin** — Turns a 3D run that already exists on disk into a musculoskeletal digital twin in OpenSim
   - [HTML](sam4dcap_twin.html) · [Markdown](sam4dcap_twin.md)
+- **sync_multirate** — Synchronizes two arbitrary .c3d files captured at different sampling rates, for example a markerless monocular reconstruction (240 Hz) against a Vicon captur...
+  - [HTML](sync_multirate.html) · [Markdown](sync_multirate.md)
 - **yolo_depth3d** — Monocular 3D from one video in vailá: 2D keypoints, the metric depth map of the
   - [HTML](yolo_depth3d.html) · [Markdown](yolo_depth3d.md)
 

@@ -6,7 +6,7 @@ Author: Paulo Roberto Pereira Santiago
 Email: paulosantiago@usp.br
 GitHub: https://github.com/vaila-multimodaltoolbox/vaila
 Creation Date: 07 October 2024
-Update Date: 15 December 2026
+Update Date: 17 December 2026
 Version: 0.4.19
 
 Example of usage:
@@ -423,7 +423,7 @@ B6_r7_c4 - Anthropometry  B6_r7_c5 - vailá
 -> C_A: Data Files
 C_A_r1_c1 - Edit CSV/C3D  C_A_r1_c2 - C3D <--> CSV   C_A_r1_c3 - Smooth & Filter
 C_A_r2_c1 - DLT/REC 2D-3D (joker: Make DLT2D/DLT3D, Rec2D/Rec3D 1DLT + MultiDLT)
-C_A_r2_c2 - C3D Metadata  C_A_r2_c3 - vailá
+C_A_r2_c2 - C3D Metadata  C_A_r2_c3 - Sync Multi-Rate
 C_A_r3_c1 - Chessboard Calib (multi-camera chessboard -> .dlt3d)
 C_A_r3_c2 - vailá         C_A_r3_c3 - vailá
 C_A_r4_c1 - ReID Marker   C_A_r4_c2 - Sapiens2_3D  C_A_r4_c3 - vailá
@@ -1364,11 +1364,11 @@ class Vaila(tk.Tk):
             width=button_width,
         )
 
-        # C_A_r2_c3 - Data Files: vailá (placeholder; Rec2D MultiDLT moved into DLT/REC 2D-3D)
+        # C_A_r2_c3 - Data Files: Sync Multi-Rate (two C3D files, different rates)
         vaila_c_a_r2_c3 = tk.Button(
             tools_col1,
-            text="vailá",
-            command=self.show_vaila_message,
+            text="Sync Multi-Rate",
+            command=self.sync_multirate,
             width=button_width,
         )
 
@@ -2943,6 +2943,17 @@ class Vaila(tk.Tk):
         from vaila import rec3d
 
         rec3d.run_rec3d()
+
+    # C_A_r2_c3 - Sync Multi-Rate
+    def sync_multirate(self):
+        """Synchronize two C3D files captured at different rates (vaila/sync_multirate.py).
+
+        Offset from event pairs (offset + linear drift with 2+ pairs) or cross-correlation
+        of one marker/axis per file, trim, common-rate resampling (cubic/linear), and
+        export of .c3d/.csv, sync_report.csv and sync_plot.png.
+        """
+        print("Launching: vaila.sync_multirate")
+        run_vaila_module("vaila.sync_multirate", "vaila/sync_multirate.py")
 
     # C_A_r3_c1 - Chessboard Calib
     def chessboard_calib(self):

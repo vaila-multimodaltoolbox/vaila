@@ -2,7 +2,7 @@
 
 **App version (GUI/CLI banner):** 0.4.19 (see `vaila.py`). **Package version:** 0.4.19 (`[project].version` in `pyproject.toml`). **Python:** 3.12.x (pinned in-repo for `uv`).
 
-**Last updated:** 2026-12-15
+**Last updated:** 2026-12-17
 
 <p align="center">
   <img src="docs/images/vaila.png" alt="vailá Logo" width="300"/>
@@ -519,7 +519,7 @@ B6_r7_c4 - Anthropometry  B6_r7_c5 - vailá
 -> C_A: Data Files
 C_A_r1_c1 - Edit CSV/C3D  C_A_r1_c2 - C3D <--> CSV   C_A_r1_c3 - Smooth & Filter
 C_A_r2_c1 - DLT/REC 2D-3D (coringa: Make DLT2D/DLT3D, Rec2D/Rec3D 1DLT + MultiDLT)
-C_A_r2_c2 - C3D Metadata  C_A_r2_c3 - vailá
+C_A_r2_c2 - C3D Metadata  C_A_r2_c3 - Sync Multi-Rate
 C_A_r3_c1 - Chessboard Calib (multi-camera chessboard -> .dlt3d)
 C_A_r3_c2 - vailá         C_A_r3_c3 - vailá
 C_A_r4_c1 - ReID Marker   C_A_r4_c2 - Sapiens2_3D  C_A_r4_c3 - vailá
