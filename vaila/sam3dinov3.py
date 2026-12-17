@@ -6,7 +6,7 @@ Email: paulosantiago@usp.br
 GitHub: https://github.com/vaila-multimodaltoolbox/vaila
 
 Creation Date: 01 August 2026
-Update Date: 15 December 2026
+Update Date: 17 December 2026
 Version: 0.4.19
 
 Description:
@@ -26,7 +26,10 @@ Description:
            3D keypoints in metres, 2D reprojections in pixels, the perspective
            camera translation, and the focal length.
         4. ``person_id`` is exactly the SAM ``obj_id``, so no second Re-ID stage
-           can swap identities between frames.
+           can swap identities between frames. The people chosen on the first
+           valid frame (up to ``--max-persons``, or ``--lock-id``) are locked to
+           the end of the video; a SAM id re-assignment is bridged by proximity
+           (disable with ``--no-lock-identity``).
 
     References:
         SAM 3            https://ai.meta.com/research/sam3/
@@ -351,6 +354,7 @@ class Sam3dGuiSettings:
     recursive: bool = False
     depth: int = -1
     intrinsics_toml: Path | None = None
+    lock_identity: bool = True
 
 
 # --------------------------------------------------------------------------- #
@@ -698,6 +702,139 @@ def _frame_batch_from_guidance(
     box_array = np.stack(boxes, axis=0).astype(np.float32)
     mask_array = np.stack(masks, axis=0).astype(np.uint8) if masks else None
     return obj_ids, box_array, mask_array
+
+
+# --------------------------------------------------------------------------- #
+# identity lock (ReID-like continuity)
+# --------------------------------------------------------------------------- #
+def _bbox_iou(a: tuple[float, ...], b: tuple[float, ...]) -> float:
+    ix = max(0.0, min(a[2], b[2]) - max(a[0], b[0]))
+    iy = max(0.0, min(a[3], b[3]) - max(a[1], b[1]))
+    inter = ix * iy
+    union = (a[2] - a[0]) * (a[3] - a[1]) + (b[2] - b[0]) * (b[3] - b[1]) - inter
+    return inter / union if union > 0 else 0.0
+
+
+def _bbox_center_dist(a: tuple[float, ...], b: tuple[float, ...]) -> float:
+    return float(np.hypot((a[0] + a[2] - b[0] - b[2]) / 2, (a[1] + a[3] - b[1] - b[3]) / 2))
+
+
+def _lock_identities(
+    guidance: SamGuidance,
+    *,
+    min_score: float,
+    min_area: int,
+    max_persons: int,
+    lock_ids: list[int] | None = None,
+    total_frames: int | None = None,
+) -> dict[int, list[tuple[dict[str, Any], dict[str, Any] | None]]]:
+    """Pick the people once (first valid frame) and keep them for the whole video.
+
+    Per-frame ranking (``_guidance_for_frame``) can flip between people whenever
+    another person briefly scores higher. Here the ``max_persons`` identities
+    chosen at the first valid frame (or ``lock_ids``) are the only ones ever
+    returned. A locked slot whose SAM id vanishes is continued by a known alias
+    or, failing that, by the unlocked track closest to the slot's last bbox
+    (IoU / centre distance gate), relabelled to the locked id. Otherwise the
+    slot stays empty for that frame. Deterministic and independent of
+    ``--frame-range``, so parallel GPU workers agree.
+    """
+    last_frame = max(guidance.tracks_by_frame, default=-1)
+    if total_frames:
+        last_frame = max(last_frame, int(total_frames) - 1)
+
+    def _valid(frame: int) -> list[dict[str, Any]]:
+        return [
+            r
+            for r in guidance.tracks_by_frame.get(frame, [])
+            if float(r.get("score", 1.0)) >= float(min_score)
+            and int(r.get("area_px", 0)) >= int(min_area)
+        ]
+
+    slots: list[dict[str, Any]] = []
+    if lock_ids:
+        slots = [{"id": int(i), "aliases": set(), "bbox": None} for i in lock_ids]
+    out: dict[int, list[tuple[dict[str, Any], dict[str, Any] | None]]] = {}
+    n_recovered = 0
+    n_lost = 0
+    first_frame: int | None = None
+    for frame in sorted(f for f in guidance.tracks_by_frame if f <= last_frame):
+        rows = _valid(frame)
+        if not rows:
+            continue
+        if not slots:
+            ranked = sorted(
+                rows,
+                key=lambda r: (
+                    -float(r.get("score", 1.0)) * max(1.0, float(r.get("area_px", 1))),
+                    int(r["obj_id"]),
+                ),
+            )[: max(1, int(max_persons))]
+            slots = [
+                {"id": int(r["obj_id"]), "aliases": set(), "bbox": None} for r in ranked
+            ]
+        if first_frame is None:
+            first_frame = frame
+        by_id = {int(r["obj_id"]): r for r in rows}
+        locked_ids = {s["id"] for s in slots}
+        alias_ids = {a for s in slots for a in s["aliases"]}
+        used: set[int] = set()
+        picked: list[tuple[dict[str, Any], int]] = []  # (row, slot id)
+        missing: list[dict[str, Any]] = []
+        for slot in slots:
+            if slot["id"] in by_id:
+                used.add(slot["id"])
+                picked.append((by_id[slot["id"]], slot["id"]))
+                slot["bbox"] = _track_xyxy(by_id[slot["id"]])
+                continue
+            alias = next((a for a in sorted(slot["aliases"]) if a in by_id and a not in used), None)
+            if alias is not None:
+                used.add(alias)
+                picked.append((by_id[alias], slot["id"]))
+                slot["bbox"] = _track_xyxy(by_id[alias])
+                n_recovered += 1
+            else:
+                missing.append(slot)
+        for slot in missing:
+            last = slot["bbox"]
+            best: tuple[float, float, int] | None = None
+            if last is not None:
+                diag = float(np.hypot(last[2] - last[0], last[3] - last[1]))
+                for oid, row in by_id.items():
+                    if oid in used or oid in locked_ids or oid in alias_ids:
+                        continue
+                    box = _track_xyxy(row)
+                    iou = _bbox_iou(last, box)
+                    dist = _bbox_center_dist(last, box)
+                    if iou > 0.1 or dist < diag:
+                        cand = (-iou, dist, oid)
+                        if best is None or cand < best:
+                            best = cand
+            if best is None:
+                n_lost += 1
+                continue
+            oid = best[2]
+            used.add(oid)
+            slot["aliases"].add(oid)
+            picked.append((by_id[oid], slot["id"]))
+            slot["bbox"] = _track_xyxy(by_id[oid])
+            n_recovered += 1
+        contour_map = guidance.contours_by_frame.get(frame, {})
+        frame_out: list[tuple[dict[str, Any], dict[str, Any] | None]] = []
+        for row, sid in picked:
+            contour = contour_map.get(int(row["obj_id"]))
+            if int(row["obj_id"]) != sid:
+                row = {**row, "obj_id": sid}
+                if contour is not None:
+                    contour = {**contour, "obj_id": sid}
+            frame_out.append((row, contour))
+        frame_out.sort(key=lambda t: int(t[0]["obj_id"]))
+        out[frame] = frame_out
+    _log(
+        f"Identity lock: ids={[s['id'] for s in slots]} from frame {first_frame}; "
+        f"recovered_frames={n_recovered} empty_slot_frames={n_lost}"
+    )
+    return out
 
 
 def _instances_from_outputs(
@@ -1191,7 +1328,7 @@ Pipeline
    silhouettes; the upstream ViTDet detector and SAM2 segmentor never load.
 3. For each person it regresses an MHR (Momentum Human Rig) mesh, 3D joints in
    metres, their 2D reprojection in pixels, the camera translation and focal.
-4. person_id is exactly the SAM obj_id, so no second Re-ID can swap identities.
+4. person_id is exactly the SAM obj_id; people picked on the first valid frame are locked to the end (--no-lock-identity to disable).
 
 Coordinate systems and units
 ----------------------------
@@ -1374,6 +1511,17 @@ def run_sam3d_from_sam(
     empty_cache_guard.enter_context(_no_per_frame_empty_cache())
     t_loop0 = time.perf_counter()
 
+    locked_guidance = None
+    if not getattr(args, "no_lock_identity", False):
+        locked_guidance = _lock_identities(
+            guidance,
+            min_score=float(args.min_sam_score),
+            min_area=int(args.min_sam_area),
+            max_persons=int(args.max_persons),
+            lock_ids=getattr(args, "lock_id", None),
+            total_frames=total_frames,
+        )
+
     timeline: dict[int, list[dict[str, Any]]] = {}
     stride = max(1, int(args.stride))
     n_processed = 0
@@ -1396,13 +1544,16 @@ def run_sam3d_from_sam(
                 break
 
             instances: list[dict[str, Any]] = []
-            frame_guidance = _guidance_for_frame(
-                guidance,
-                frame_idx,
-                min_score=float(args.min_sam_score),
-                min_area=int(args.min_sam_area),
-                max_persons=int(args.max_persons),
-            )
+            if locked_guidance is not None:
+                frame_guidance = locked_guidance.get(frame_idx, [])
+            else:
+                frame_guidance = _guidance_for_frame(
+                    guidance,
+                    frame_idx,
+                    min_score=float(args.min_sam_score),
+                    min_area=int(args.min_sam_area),
+                    max_persons=int(args.max_persons),
+                )
             if frame_idx % stride == 0 and frame_guidance:
                 obj_ids, boxes, masks = _frame_batch_from_guidance(
                     frame_guidance,
@@ -2103,6 +2254,10 @@ def build_worker_command(
         cmd.append("--save-mesh")
     if args.keep_sam_masks:
         cmd.append("--keep-sam-masks")
+    if getattr(args, "no_lock_identity", False):
+        cmd.append("--no-lock-identity")
+    if getattr(args, "lock_id", None):
+        cmd.extend(["--lock-id", *[str(int(i)) for i in args.lock_id]])
     if args.verbose_model:
         cmd.append("--verbose-model")
     _add_if_value(cmd, "--gpu-workers", getattr(args, "gpu_workers", None))
@@ -2222,6 +2377,8 @@ def _format_gui_cli(settings: Sam3dGuiSettings) -> list[str]:
         cmd.append("--no-overlay")
     if settings.save_mesh:
         cmd.append("--save-mesh")
+    if not settings.lock_identity:
+        cmd.append("--no-lock-identity")
     return cmd
 
 
@@ -2258,6 +2415,7 @@ def run_sam3dinov3(existing_root: Any | None = None) -> None:
             self.mask_var = tk.BooleanVar(value=True)
             self.overlay_var = tk.BooleanVar(value=True)
             self.mesh_var = tk.BooleanVar(value=False)
+            self.lock_var = tk.BooleanVar(value=True)
             self.recursive_var = tk.BooleanVar(value=False)
             self.depth_var = tk.StringVar(value="-1")
 
@@ -2345,6 +2503,12 @@ def run_sam3dinov3(existing_root: Any | None = None) -> None:
             ttk.Checkbutton(frame, text="Write overlay video", variable=self.overlay_var).grid(
                 row=row, column=0, columnspan=2, sticky="w", pady=2
             )
+            row += 1
+            ttk.Checkbutton(
+                frame,
+                text="Lock identity from first frame (ReID: keep the same person to the end)",
+                variable=self.lock_var,
+            ).grid(row=row, column=0, columnspan=3, sticky="w", pady=2)
             row += 1
             ttk.Checkbutton(
                 frame,
@@ -2483,6 +2647,7 @@ def run_sam3dinov3(existing_root: Any | None = None) -> None:
                     use_mask=bool(self.mask_var.get()),
                     save_overlay=bool(self.overlay_var.get()),
                     save_mesh=bool(self.mesh_var.get()),
+                    lock_identity=bool(self.lock_var.get()),
                     focal_px=focal_px,
                     intrinsics_toml=intrinsics_toml,
                     weights_dir=weights_dir,
@@ -2598,6 +2763,22 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--min-sam-score", type=float, default=DEFAULT_MIN_SAM_SCORE)
     parser.add_argument("--min-sam-area", type=int, default=DEFAULT_MIN_SAM_AREA)
     parser.add_argument("--max-persons", type=int, default=DEFAULT_MAX_PERSONS)
+    parser.add_argument(
+        "--no-lock-identity",
+        action="store_true",
+        help=(
+            "Disable identity locking. By default the people picked on the first valid "
+            "frame (up to --max-persons) are kept to the end of the video."
+        ),
+    )
+    parser.add_argument(
+        "--lock-id",
+        type=int,
+        nargs="+",
+        default=None,
+        metavar="ID",
+        help="Lock these SAM obj_ids instead of auto-picking on the first valid frame.",
+    )
     parser.add_argument(
         "--focal-px",
         type=float,

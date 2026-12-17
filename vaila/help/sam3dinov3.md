@@ -4,9 +4,10 @@
 
 - **Category:** Markerless 3D / Meta (Facebook)
 - **Version:** 0.4.19
-- **Updated:** 2026-12-14
+- **Updated:** 2026-12-17
 - **GUI:** Frame B → **Markerless 3D** → **SAM3+DINOv3 3D**
 - **CLI:** Yes
+- **Identity lock (default):** the people picked on the first valid frame (up to `--max-persons`) are kept to the end of the video; if SAM re-assigns a new id to the same person it is bridged by bbox proximity, and another person is never adopted.
 - **Runtime:** NVIDIA CUDA required (the upstream estimator moves its batch to `cuda` unconditionally)
 - **Retomada:** `--resume /caminho/processed_sam3dinov3_...` pula vídeos já concluídos e reaproveita `sam3/sam_tracks.csv`; informe também `-i` com a pasta original. Sem `--resume`, uma execução repetida com o mesmo `-i`/`-o` já retoma sozinha o `processed_sam3dinov3_*` correspondente (auto-resume); use `--fresh` para forçar uma pasta nova.
 - **Batch recursivo:** `--recursive/-r` com `--depth/-d N` percorre `-i` procurando subpastas com vídeos crus, pulando pastas já processadas e nunca descendo em uma saída `processed_sam3dinov3_*`/`*_visualized_id_N` já gerada.
@@ -123,6 +124,8 @@ uv run python -u vaila/sam3dinov3.py -i clip.mp4 -o /tmp/out --dry-run
 | `--bbox-padding`         | `0.12`    | Context padding around the SAM contour box                      |
 | `--contour-margin`       | `8`       | Dilation (px) applied to the SAM silhouette                     |
 | `--max-persons`          | `32`      | Cap on people per frame                                        |
+| `--no-lock-identity`     | off       | Disable identity lock (per-frame re-ranking, may swap people)  |
+| `--lock-id ID [ID...]`   | auto      | Lock these SAM `obj_id`s instead of the top people of the first valid frame |
 | `--save-mesh`            | off       | Write per-frame MHR vertices to `meshes/*.npz` (large)          |
 | `--profile-timing` | off | Print per-stage timing (decode / guidance / inference / write) at the end |
 | `--no-fast-math` | off | Disable TF32 + cuDNN autotune (default on for CUDA GPUs) |

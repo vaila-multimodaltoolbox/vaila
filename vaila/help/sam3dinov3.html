@@ -23,7 +23,7 @@
 <body><div class="container">
   <h1>SAM3+DINOv3 3D (<code>sam3dinov3.py</code>)</h1>
   <div class="info">
-    <strong>Version:</strong> 0.4.19 &nbsp;|&nbsp; <strong>Updated:</strong> 2026-12-14<br>
+    <strong>Version:</strong> 0.4.19 &nbsp;|&nbsp; <strong>Updated:</strong> 2026-12-17<br>
     <strong>Category:</strong> Markerless 3D / Meta (Facebook)<br>
     <strong>GUI:</strong> Frame B → Markerless 3D → <strong>SAM3+DINOv3 3D</strong><br>
     <strong>Runtime:</strong> NVIDIA CUDA required; SAM 3 and SAM 3D Body optional stacks.
@@ -130,6 +130,8 @@ uv run python -u vaila/sam3dinov3.py -i clip.mp4 -o /tmp/out --dry-run</pre>
     <tr><td><code>--bbox-padding</code></td><td><code>0.12</code></td><td>Context padding around the SAM contour box</td></tr>
     <tr><td><code>--contour-margin</code></td><td><code>8</code></td><td>Dilation (px) applied to the SAM silhouette</td></tr>
     <tr><td><code>--max-persons</code></td><td><code>32</code></td><td>Cap on people per frame</td></tr>
+    <tr><td><code>--no-lock-identity</code></td><td>off</td><td>Disable identity lock (per-frame re-ranking, may swap people)</td></tr>
+    <tr><td><code>--lock-id ID [ID...]</code></td><td>auto</td><td>Lock these SAM obj_ids instead of the top people of the first valid frame</td></tr>
     <tr><td><code>--save-mesh</code></td><td>off</td><td>Write per-frame MHR vertices to <code>meshes/*.npz</code> (large)</td></tr>
     <tr><td><code>--gpu-workers</code></td><td>1</td><td>N parallel SAM 3D Body processes on one GPU (frame ranges, merged automatically); integer or auto. Measured on an RTX 5090 (1 person, 2084 frames): no speed-up over 1 (8m55 vs 7m53 total) because the GPU time-slices processes — keep 1 unless you have MPS/multiple GPUs</td></tr>
     <tr><td><code>--profile-timing</code></td><td>off</td><td>Print per-stage timing (decode / guidance / inference / write) at the end</td></tr>
