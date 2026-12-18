@@ -4141,7 +4141,10 @@ class Vaila(tk.Tk):
         print("\n" + "=" * 60)
         print("Launching: vaila.sam3dinov3_visualize")
         print(">> Equivalent launch CLI: uv run --no-sync python -u vaila/sam3dinov3_visualize.py")
-        print("Features: select one person ID; draw SAM contour, bbox, ID, and MHR skeleton")
+        print("Features: select one person ID; draw SAM contour, bbox, ID, and MHR skeleton;")
+        print(
+            "          + calibrated lab/floor frame (DLT3D or planar) when a calib/ folder is found"
+        )
         print("Runtime: CPU/OpenCV rerender; SAM3/SAM 3D Body weights are not loaded.")
         print("=" * 60 + "\n")
         run_vaila_module(

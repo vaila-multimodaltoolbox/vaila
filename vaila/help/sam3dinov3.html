@@ -123,6 +123,7 @@ uv run python -u vaila/sam3dinov3.py -i clip.mp4 -o /tmp/out --dry-run</pre>
     <tr><td><code>--weights-dir</code></td><td>auto</td><td>SAM 3D Body weights dir</td></tr>
     <tr><td><code>--inference-type</code></td><td><code>full</code></td><td><code>full</code> (body+hand), <code>body</code>, or <code>hand</code></td></tr>
     <tr><td><code>--focal-px</code></td><td>auto</td><td>Known focal length in px — see <em>Scale caveat</em></td></tr>
+    <tr><td><code>--focal-from-dlt3d</code></td><td>–</td><td>Focal from this camera's <code>.dlt3d</code> (first row); <code>--focal-px</code> wins. Wide lenses (~860&nbsp;px) run with the 2203&nbsp;px default give depth ~2.5&times; too large and a ~5&nbsp;% small body</td></tr>
     <tr><td><code>--intrinsics-toml</code></td><td>–</td><td>Chessboard Calib <code>&lt;camera&gt;_intrinsics.toml</code> (overrides <code>--focal-px</code>)</td></tr>
     <tr><td><code>--fov-estimator</code></td><td>–</td><td>Optional upstream FOV estimator (e.g. <code>moge2</code>); extra weights</td></tr>
     <tr><td><code>--no-mask</code></td><td>off</td><td>Use SAM boxes/IDs but skip mask-conditioned inference</td></tr>

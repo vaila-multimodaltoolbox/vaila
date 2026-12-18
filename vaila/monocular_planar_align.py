@@ -12,7 +12,7 @@ Please see AUTHORS for contributors.
 Author: Paulo Santiago
 Version: 0.4.19
 Created: 16 September 2026
-Last Updated: 15 December 2026
+Last Updated: 17 December 2026
 
 ================================================================================
 Description
@@ -106,6 +106,7 @@ try:
         load_pixels_from_long_csv,
         load_wide_positional,
         smooth_placement,
+        write_calibration_report,
     )
     from .planar_geometry_tracker import load_homographies_npz, project_points
     from .rec3d import (
@@ -129,6 +130,7 @@ except ImportError:  # standalone execution
         load_pixels_from_long_csv,
         load_wide_positional,
         smooth_placement,
+        write_calibration_report,
     )
     from planar_geometry_tracker import (  # ty: ignore[unresolved-import]
         load_homographies_npz,
@@ -958,7 +960,7 @@ def _write_outputs(
 
     n_markers = world.shape[1]
     header = ["frame"]
-    for m in range(1, n_markers + 1):
+    for m in range(n_markers):  # 0-based like rec3d / monocular_dlt_align / getpixelvideo
         header.extend([f"p{m}_x", f"p{m}_y", f"p{m}_z"])
     rec3d_df = pd.DataFrame(
         np.column_stack([np.asarray(frames, dtype=np.float64), world.reshape(len(world), -1)]),
@@ -1030,7 +1032,19 @@ def _write_outputs(
         skeleton_json_path,
         point_rate=point_rate,
         n_frames=len(rec3d_df),
+        mesh_dir=f"meshes_{export_mesh}" if mesh_summary else None,
         unreconstructed_markers=find_unreconstructed_markers(rec3d_df),
+    )
+    write_calibration_report(
+        new_dir,
+        file_base,
+        mono3d_path=mono3d_path,
+        calib_path=homographies_path,
+        point_rate=point_rate,
+        smooth_hz=smooth_hz,
+        stats=stats,
+        validation=ground_extra or {},
+        mode="planar",
     )
 
     if smooth_config_path is not None and smooth_config_path.is_file():

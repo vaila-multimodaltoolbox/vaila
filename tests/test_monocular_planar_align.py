@@ -143,10 +143,10 @@ def test_align_monocular_to_planar_world_end_to_end(tmp_path: Path):
     assert result is not None
     out_dir, file_base = result
     df = pd.read_csv(Path(out_dir) / f"{file_base}.csv")
-    # 1-based p14 = 0-based marker 13 (left ankle)
-    assert float(np.nanmean(np.abs(df["p14_z"].to_numpy()))) < 0.08
-    np.testing.assert_allclose(df["p14_x"].mean(), planted[13][0], atol=0.08)
-    np.testing.assert_allclose(df["p14_y"].mean(), planted[13][1], atol=0.08)
+    # 0-based like rec3d / monocular_dlt_align: p13 = marker 13 (left ankle)
+    assert float(np.nanmean(np.abs(df["p13_z"].to_numpy()))) < 0.08
+    np.testing.assert_allclose(df["p13_x"].mean(), planted[13][0], atol=0.08)
+    np.testing.assert_allclose(df["p13_y"].mean(), planted[13][1], atol=0.08)
     assert (Path(out_dir) / "README_monocular_planar_align.txt").is_file()
     # Recovered scale should be near the planted similarity.
     align_csv = pd.read_csv(Path(out_dir) / f"{file_base}_alignment.csv")
@@ -448,7 +448,7 @@ def test_ground_plane_subject_height_sets_scale_via_eye_height(tmp_path: Path, c
     assert "subject height" in capsys.readouterr().out
     out_dir, base = result
     df = pd.read_csv(Path(out_dir) / f"{base}.csv")
-    eyes = df[["p2_z", "p3_z"]].to_numpy().mean(axis=1)  # markers 1, 2 (1-based p2, p3)
+    eyes = df[["p1_z", "p2_z"]].to_numpy().mean(axis=1)  # markers 1, 2 (0-based)
     assert float(np.median(eyes)) == pytest.approx(eye_true, abs=0.03)
     al = pd.read_csv(Path(out_dir) / f"{base}_alignment.csv")
     assert float(al["scale"].mean()) == pytest.approx(1.0 / scene["mono_scale"], rel=0.05)

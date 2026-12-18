@@ -6,7 +6,7 @@ Email: paulosantiago@usp.br
 GitHub: https://github.com/vaila-multimodaltoolbox/vaila
 
 Creation Date: 09 December 2026
-Update Date: 09 December 2026
+Update Date: 17 December 2026
 Version: 0.4.19
 
 Description:
@@ -254,11 +254,18 @@ def _read_point_rate(folder: Path) -> float | None:
         )
         if match:
             return float(match.group(1))
+    report = _read_json(folder / "calibration_report.json")
+    rate = report.get("point_rate") if isinstance(report, dict) else None
+    if isinstance(rate, int | float) and rate > 0:
+        return float(rate)
     return None
 
 
 def _detect_aligned(folder: Path) -> TwinSource | None:
-    for align_csv in sorted(folder.glob("*_alignment.csv")):
+    alignments = sorted(folder.glob("*_alignment.csv"))
+    if len(alignments) > 1:
+        _log(f"WARNING: {len(alignments)} *_alignment.csv in {folder}; using {alignments[0].name}")
+    for align_csv in alignments:
         base = align_csv.name[: -len("_alignment.csv")]
         world_csv = folder / f"{base}.csv"
         if not world_csv.is_file():
@@ -405,6 +412,8 @@ def load_mhr70(source: TwinSource, person_id: int | None) -> tuple[np.ndarray, n
         raise FileNotFoundError(f"no MHR70 keypoint CSV found in {source.root}")
     if values.shape[1] < len(MHR70_NAMES):
         raise ValueError(f"expected >= 70 keypoints, found {values.shape[1]}")
+    if not np.isfinite(np.asarray(frames, dtype=float)).all():
+        raise ValueError(f"non-numeric frame numbers in the keypoint CSV of {source.root}")
     return frames.astype(int), values[:, : len(MHR70_NAMES), :].astype(np.float64)
 
 
@@ -1132,7 +1141,10 @@ def run_twin(
     if source.kind == "aligned":
         rotation = R_LAB_TO_OPENSIM
         translation = np.zeros(3)
-        frame_note = "lab/DLT world (+X right, +Y forward, +Z up) -> OpenSim; origin kept"
+        frame_note = (
+            "lab/DLT world (+X right, +Y forward, +Z up) -> OpenSim; origin kept "
+            "(assumes lab +Y = anterior; check the heading of the .ref3d/.ref2d axes)"
+        )
         if rescale_to_height:
             _log(
                 "--rescale-to-height ignored for aligned input (the lab placement fixes the scale)"

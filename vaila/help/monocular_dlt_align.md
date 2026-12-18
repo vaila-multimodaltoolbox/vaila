@@ -106,6 +106,20 @@ Why: the placement minimises reprojection *through that camera*, so a bent camer
 
 **Planar (coplanar) calibration.** When every REF3D control point has the same Z (e.g. a floor/tatame target at Z = 0), the DLT3D solve leaves L3 = L7 = L11 = 0: it is only a floor homography, and camera decomposition used to fail with `numpy.linalg.LinAlgError: Singular matrix`. Since 0.4.5 this is detected and the run switches automatically to the planar alignment (`monocular_planar_align.py`): H = P[:, [0, 1, 3]] is saved as `planar_dlt3d_homographies.npz` in the output directory and the body is placed on the calibrated floor (output folder `processed_monocular_planar_*`). For a true camera placement add at least one control point off the plane (Z ≠ 0) and recalibrate.
 
+## Moving camera (one DLT row per frame)
+
+A `.dlt3d` with several rows is treated as a moving camera: the camera-to-world rotation and the placement use each frame's own row, rows that are not a physical camera drop only their frame (`skipped: bad_camera`), and `calibration_report.json` records `camera_mode`. One row keeps the fixed-camera behaviour.
+
+## Body size and focal length (distant subjects)
+
+SAM 3D Body returns a body of its own size, and measured against a 3-camera REC3D of the same movement (Andreas set, 3 cameras) it was **~4.7 % too small** on every camera. Because the placement is pixel-driven, a too-small body ends up too close to the camera: a bias of 0.31-0.39 m along the optical axis at 8-20 m. Use `--mono-scale 1.047` (body-size factor, applied to keypoints and mesh) or `--subject-height-m H` (the factor is derived from the stature read from eyes-to-ankles in the upright frames, +/-3 %; `--mono-scale` wins when both are given). With the factor the mean 3D error against the REC3D fell from 0.38-0.43 m to 0.18-0.23 m. The factor and its source are stored in `calibration_report.json` (`mono_scale`, `mono_scale_source`); values outside 0.7-1.4 are refused.
+
+When the SAM 3D Body focal (default 2203 px) differs by more than ~30 % from the calibrated camera (the DLT decomposition gave ~860 px on those cameras), a warning suggests re-running `sam3dinov3` with `--focal-from-dlt3d camera.dlt3d` (or `--focal-px <DLT focal>`). The alignment hides most of the effect, but the network's internal depth is only physical with the right field of view. Measured on the Andreas set against the 3-camera REC3D, re-running with the DLT focal and the body-size factor 1.04 cut the mean 3D error from 0.18-0.23 m to 0.13-0.17 m, and the factor needed became 1.04 on all three cameras (optical-axis bias 0.00 to +0.02 m).
+
+What did *not* help: a floor-contact depth cue (planted foot ray-cast to the floor) was inconsistent across cameras, because 5 cm of floor-height uncertainty is ~0.4 m of depth at 10 m; stronger smoothing of the optical-axis distance (0.7 Hz) reduced the error only 4-17 % and blurs real depth motion. The remaining error grows with distance (optical-axis SD 0.08 m at 6 m, ~0.28 m at 10-11 m).
+
+`vaila/mono_vs_rec3d_benchmark.py` reproduces the comparison: `--camera DLT3D RUN_DIR STEM PERSON_ID` (repeat per camera), `--reference rec3d_*.csv` (existing REC3D, otherwise triangulated from the cameras), `-o`. It reports bias / RMS / high-frequency flicker along the optical, lateral and vertical axes, by bbox height, for each camera.
+
 ## Outputs
 
 Timestamped subfolder, same conventions as `rec3d_one_dlt3d.py`:

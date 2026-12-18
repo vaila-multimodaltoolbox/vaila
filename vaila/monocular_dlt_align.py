@@ -10,9 +10,9 @@ Please see AUTHORS for contributors.
 
 ================================================================================
 Author: Paulo Santiago
-Version: 0.4.5
+Version: 0.4.19
 Created: 05 August 2026
-Last Updated: 24 September 2026
+Last Updated: 17 December 2026
 
 ================================================================================
 Description
@@ -234,6 +234,49 @@ MIN_POINTS_FOR_PLACEMENT = 6
 #: until 0.4.3, when every DLT/REC marker index in vaila was rebased to 0 to
 #: match getpixelvideo.py's p0_x/p0_y columns.
 DEFAULT_PLACEMENT_ORIGIN_MARKERS: tuple[int, ...] = (9, 10)
+
+
+#: MHR70 markers used to estimate the subject's stature from the monocular shape.
+EYE_MARKERS = (1, 2)
+ANKLE_MARKERS = (13, 14)
+#: (eye height - ankle height) / stature, Drillis & Contini / Winter proportions
+#: (eye ~0.936 H, ankle joint ~0.039 H).
+EYE_TO_ANKLE_FRACTION = 0.897
+#: Sanity range for the body-size factor; outside it the stature input is almost
+#: certainly a unit or marker mistake, so the factor is refused instead of applied.
+MONO_SCALE_RANGE = (0.7, 1.4)
+
+
+def estimate_mono_scale_from_height(cam_xyz: np.ndarray, subject_height_m: float) -> dict:
+    """Body-size factor that makes the monocular stature equal ``subject_height_m``.
+
+    SAM 3D Body returns a body of fixed proportions at its own scale; on the Andreas
+    3-camera set it was 4.7 % smaller than the multi-camera REC3D (same factor on all
+    three cameras), which shifts the placed body ~0.3-0.4 m along the optical axis at
+    8-20 m. The stature of the shape is read from the eyes-to-ankles distance in the
+    frames where the person is upright (that segment within ~25 deg of the camera's
+    vertical), divided by 0.897 (anthropometric eye-to-ankle fraction). The accuracy of
+    that stature is about +/-3 %, so prefer ``mono_scale`` when a reference exists.
+
+    Returns a dict with ``scale``, ``mono_height_m`` and ``n_frames``; ``scale`` is None
+    when too few upright frames are usable.
+    """
+    pts = np.asarray(cam_xyz, dtype=float)
+    eye = np.nanmean(pts[:, list(EYE_MARKERS)], axis=1)
+    ank = np.nanmean(pts[:, list(ANKLE_MARKERS)], axis=1)
+    vec = eye - ank
+    length = np.linalg.norm(vec, axis=1)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        upright = np.abs(vec[:, 1]) / length > 0.9  # camera Y is vertical (OpenCV frame)
+    ok = upright & np.isfinite(length) & (length > 0.2)
+    if int(ok.sum()) < 10:
+        return {"scale": None, "mono_height_m": None, "n_frames": int(ok.sum())}
+    stature = float(np.percentile(length[ok], 75)) / EYE_TO_ANKLE_FRACTION
+    return {
+        "scale": float(subject_height_m) / stature,
+        "mono_height_m": stature,
+        "n_frames": int(ok.sum()),
+    }
 
 
 # --------------------------------------------------------------------------- #
@@ -649,6 +692,7 @@ def export_aligned_mesh_sequence(
     camera_R: np.ndarray,
     frames: list[int],
     output_dir: str | Path,
+    mesh_scale: float = 1.0,
 ) -> dict | None:
     """Place this run's per-frame mesh in the same world frame as the skeleton.
 
@@ -703,7 +747,7 @@ def export_aligned_mesh_sequence(
         if mesh_cam is None:
             missing += 1
             continue
-        shape_world = (mesh_cam - origins[i]) @ camera_R
+        shape_world = (mesh_cam * mesh_scale - origins[i]) @ camera_R
         mesh_world = shape_world @ rotmats[i].T + translations[i]
         writer(out_dir / f"frame_{int(frame):06d}.{export_fmt}", mesh_world, faces)
         written += 1
@@ -768,8 +812,15 @@ def align_monocular_to_world(
     export_mesh=DEFAULT_EXPORT_MESH,
     gui=False,
     allow_bad_calibration=False,
+    mono_scale=None,
+    subject_height_m=None,
 ):
     """Align a monocular camera-frame reconstruction into the DLT lab frame.
+
+    ``mono_scale`` multiplies the whole camera-frame body (keypoints and mesh) before the
+    per-frame placement; ``subject_height_m`` derives it from the subject's stature
+    (:func:`estimate_mono_scale_from_height`) when ``mono_scale`` is not given. Both
+    None keep the network's native size. The factor used is stored in the report.
 
     Returns:
         (output_dir, file_base) on success, or None on failure.
@@ -834,6 +885,34 @@ def align_monocular_to_world(
         )
     fixed_camera = len(dlt_coeffs) == 1
     camera = decompose_dlt3d(dlt_coeffs[0])
+
+    scale_value, scale_source = 1.0, "native"
+    if mono_scale is not None:
+        scale_value, scale_source = float(mono_scale), "mono_scale"
+    elif subject_height_m is not None:
+        est = estimate_mono_scale_from_height(cam_xyz, float(subject_height_m))
+        if est["scale"] is None:
+            print(
+                "[yellow]Subject height ignored: fewer than 10 upright frames to measure "
+                "the monocular stature; native size kept.[/yellow]"
+            )
+        else:
+            scale_value, scale_source = est["scale"], f"subject_height_m={subject_height_m:g}"
+            print(
+                f"Monocular stature {est['mono_height_m']:.3f} m -> subject {subject_height_m:g} m"
+                f" (body-size factor {scale_value:.3f}, {est['n_frames']} upright frames)"
+            )
+    if not (MONO_SCALE_RANGE[0] <= scale_value <= MONO_SCALE_RANGE[1]):
+        return _fail(
+            f"Body-size factor {scale_value:.3f} is outside {MONO_SCALE_RANGE}; check "
+            "--mono-scale / --subject-height-m (metres).",
+            gui,
+        )
+    if scale_value != 1.0:
+        cam_xyz = cam_xyz * scale_value
+        print(
+            f"Body-size factor applied to the monocular shape: x{scale_value:.4f} ({scale_source})"
+        )
     print(
         f"DLT camera: focal {camera.focal_px:.1f} px, principal point "
         f"({camera.principal_point[0]:.1f}, {camera.principal_point[1]:.1f}), "
@@ -859,7 +938,7 @@ def align_monocular_to_world(
     problems, warnings = assess_dlt_camera(camera, validation)
     for warning in warnings:
         print(f"Calibration warning: {warning}")
-    if problems:
+    if problems and fixed_camera:
         message = (
             "The DLT3D calibration is not a physical camera, so placing the body through it "
             "would be worse than the monocular result alone:\n  - "
@@ -872,10 +951,42 @@ def align_monocular_to_world(
         if not allow_bad_calibration:
             return _fail(message, gui)
         print(f"[yellow]Warning (--allow-bad-calibration): {message}[/yellow]")
+    validation["mono_scale"] = scale_value
+    validation["mono_scale_source"] = scale_source
     validation["camera_problems"] = problems
     validation["camera_warnings"] = warnings
 
-    dlt_by_frame = {int(f): dlt_coeffs[i] for i, f in enumerate(dlt_frames)}
+    dlt_by_frame = {int(round(f)): dlt_coeffs[i] for i, f in enumerate(dlt_frames)}
+    if len(dlt_by_frame) < len(dlt_frames):
+        print("[yellow]Duplicate frame numbers in the .dlt3d: the last row of each wins.[/yellow]")
+
+    # Moving camera (one DLT row per frame): the camera->world rotation must come from
+    # each frame's own DLT, and a non-physical row only drops that frame.
+    camera_by_frame: dict[int, DltCamera | None] = {}
+    if not fixed_camera:
+        n_bad_rows = 0
+        for f_value, L_row in zip(dlt_frames, dlt_coeffs, strict=True):
+            cam_row = None
+            try:
+                if not dlt3d_is_planar(L_row):
+                    cam_row = decompose_dlt3d(L_row)
+                    row_problems, _ = assess_dlt_camera(cam_row)
+                    if row_problems:
+                        cam_row = None
+            except (ValueError, np.linalg.LinAlgError):
+                cam_row = None
+            if cam_row is None:
+                n_bad_rows += 1
+            camera_by_frame[int(round(f_value))] = cam_row
+        validation["camera_mode"] = "moving"
+        validation["n_dlt_rows"] = int(len(dlt_coeffs))
+        validation["n_dlt_rows_rejected"] = n_bad_rows
+        print(
+            f"Moving camera: {len(dlt_coeffs)} DLT rows, {n_bad_rows} not a physical camera "
+            "(those frames are skipped). The ref3d/volume check below uses frame 0 only."
+        )
+    else:
+        validation["camera_mode"] = "fixed"
 
     # --- per-frame placement ----------------------------------------------
     print("-" * 80)
@@ -900,6 +1011,11 @@ def align_monocular_to_world(
             skipped["no_dlt_for_frame"] = skipped.get("no_dlt_for_frame", 0) + 1
             continue
 
+        frame_camera = camera if fixed_camera else camera_by_frame.get(frame)
+        if frame_camera is None:
+            skipped["bad_camera"] = skipped.get("bad_camera", 0) + 1
+            continue
+
         points_cam = cam_xyz[row_idx]
         finite = np.isfinite(points_cam).all(axis=1)
         if int(finite.sum()) < MIN_POINTS_FOR_PLACEMENT:
@@ -908,7 +1024,7 @@ def align_monocular_to_world(
         # The rotation origin is irrelevant to the raw fit but decides how
         # well the placement can be smoothed -- see _placement_origin.
         origin = _placement_origin(points_cam, finite, origin_markers)
-        shape_world = (points_cam - origin) @ camera.R
+        shape_world = (points_cam - origin) @ frame_camera.R
 
         translation = solve_placement_translation(L, shape_world, uv)
         if translation is None:
@@ -930,6 +1046,12 @@ def align_monocular_to_world(
 
     if not solved_frames:
         return _fail(f"No frame could be placed (reasons: {skipped})", gui)
+    if not fixed_camera and len(solved_frames) < 0.5 * len(frames_3d):
+        print(
+            f"[yellow]Warning: only {len(solved_frames)}/{len(frames_3d)} frames could be placed "
+            f"with the moving-camera DLT3D (skipped: {skipped}). Check the per-frame calibration."
+            "[/yellow]"
+        )
 
     rotvecs_arr = np.stack(rotvecs)
     translations_arr = np.stack(translations)
@@ -1003,6 +1125,7 @@ def align_monocular_to_world(
         else run_dir,
         export_mesh=export_mesh,
         gui=gui,
+        mono_scale=scale_value,
     )
 
 
@@ -1153,6 +1276,58 @@ def _placement_report(per_frame_L, world, raw_world, pixels_by_frame, frames, fp
     return stats
 
 
+def write_calibration_report(
+    new_dir,
+    file_base,
+    *,
+    mono3d_path,
+    calib_path,
+    point_rate,
+    smooth_hz,
+    stats,
+    validation,
+    mode,
+):
+    """Write ``calibration_report.json`` (scalar stats only) next to the outputs.
+
+    Shared by the DLT3D and planar aligners so ``sam3dinov3_calib`` reads one format.
+    """
+    import json
+
+    def _plain(value):
+        if isinstance(value, np.ndarray):
+            return None
+        if isinstance(value, np.floating | np.integer):
+            return value.item()
+        if isinstance(value, dict):
+            return {k: v for k, v in ((k, _plain(v)) for k, v in value.items()) if v is not None}
+        if isinstance(value, list | tuple):
+            return [_plain(v) for v in value]
+        return value
+
+    try:
+        (Path(new_dir) / "calibration_report.json").write_text(
+            json.dumps(
+                {
+                    "mode": mode,
+                    "file_base": file_base,
+                    "mono3d": str(mono3d_path),
+                    "calibration": str(calib_path),
+                    "point_rate": point_rate,
+                    "smooth_hz": smooth_hz,
+                    "stats": _plain(stats),
+                    "validation": _plain(validation or {}),
+                },
+                indent=2,
+                default=str,
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+    except (OSError, TypeError, ValueError) as exc:
+        print(f"Warning: could not write calibration_report.json: {exc}")
+
+
 def _write_outputs(
     world,
     frames,
@@ -1174,6 +1349,7 @@ def _write_outputs(
     mesh_source_dir,
     export_mesh,
     gui,
+    mono_scale=1.0,
 ):
     timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
     new_dir = Path(output_directory).expanduser().resolve() / f"vaila_mono_dlt_{timestamp}"
@@ -1233,6 +1409,7 @@ def _write_outputs(
         camera.R,
         frames,
         new_dir,
+        mesh_scale=mono_scale,
     )
 
     # Per-frame alignment report.
@@ -1260,6 +1437,7 @@ def _write_outputs(
         skeleton_json_path,
         point_rate=point_rate,
         n_frames=len(rec3d_df),
+        mesh_dir=f"meshes_{export_mesh}" if mesh_summary else None,
         unreconstructed_markers=find_unreconstructed_markers(rec3d_df),
     )
 
@@ -1337,6 +1515,18 @@ def _write_outputs(
             )
         ),
         encoding="utf-8",
+    )
+
+    write_calibration_report(
+        new_dir,
+        file_base,
+        mono3d_path=mono3d_path,
+        calib_path=dlt3d_path,
+        point_rate=point_rate,
+        smooth_hz=smooth_hz,
+        stats=stats,
+        validation=validation,
+        mode="dlt3d",
     )
 
     print("\n=== Processing Complete ===")
@@ -1479,6 +1669,13 @@ def run_monocular_dlt_align_gui():
         raise
 
 
+def _positive_float(text: str) -> float:
+    value = float(text)
+    if not value > 0:
+        raise argparse.ArgumentTypeError("must be > 0")
+    return value
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description="Align a monocular (single-camera) 3D reconstruction into a DLT-calibrated world frame."
@@ -1550,6 +1747,21 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument(
+        "--mono-scale",
+        type=float,
+        default=None,
+        help=(
+            "Body-size factor applied to the monocular shape before placement (default 1.0 = "
+            "native). SAM 3D Body measured ~4.7%% smaller than a 3-camera REC3D, i.e. ~1.04-1.05."
+        ),
+    )
+    parser.add_argument(
+        "--subject-height-m",
+        type=_positive_float,
+        default=None,
+        help="Subject stature in metres; derives --mono-scale from the monocular stature",
+    )
+    parser.add_argument(
         "--allow-bad-calibration",
         action="store_true",
         help=(
@@ -1589,6 +1801,8 @@ def main(argv: list[str] | None = None) -> int:
         export_mesh=args.export_mesh,
         gui=False,
         allow_bad_calibration=args.allow_bad_calibration,
+        mono_scale=args.mono_scale,
+        subject_height_m=args.subject_height_m,
     )
     return 0 if result else 1
 

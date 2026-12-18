@@ -719,3 +719,12 @@ def test_prepare_gui_root_leaves_embedded_owner_alone() -> None:
         update_idletasks=lambda: pytest.fail("embedded root must not be updated"),
     )
     combo._prepare_gui_root(root, owns_root=False)
+
+
+def test_find_videos_inside_explicitly_chosen_processed_dir(tmp_path: Path) -> None:
+    """Choosing a dir that lives under processed_* on purpose must still find its raw videos."""
+    subject = tmp_path / "processed_sam3dinov3_20261217_110154" / "Subject"
+    subject.mkdir(parents=True)
+    (subject / "c1.mp4").write_bytes(b"x")
+    (subject / "c1_sam3dinov3_overlay.mp4").write_bytes(b"x")
+    assert [p.name for p in combo._find_videos(subject)] == ["c1.mp4"]

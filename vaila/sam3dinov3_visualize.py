@@ -5,7 +5,7 @@ Authors: Paulo Santiago, Sergio Barroso, Felipe Dias, Lennin Abrão
 Email: paulosantiago@usp.br
 GitHub: https://github.com/vaila-multimodaltoolbox/vaila
 Creation Date: 01 August 2026
-Update Date: 09 December 2026
+Update Date: 17 December 2026
 Version: 0.4.19
 
 Description:
@@ -40,6 +40,16 @@ Description:
     Animation Blender companion, which stands the camera-frame mesh up on
     Blender Z with (x, z, -y). Stop Motion OBJ loads the raw files and does
     not convert axes.
+
+    Calibrated monocular (DLT3D or planar): when a ``calib/`` folder (or --calib-dir /
+    --dlt3d / --ref3d / --calib-pixels) is available, each selected ID's
+    monocular 3D is also placed in the metric lab frame under ``calibrated/``
+    (CSV/.3d/C3D m+mm/BVH/OBJ/Blender script) via monocular_dlt_align. A .dlt3d
+    with one row = fixed camera; N rows (one per frame) = moving camera.
+    Without a .ref3d, a floor .ref2d + clicked pixels (or --dlt2d / --homographies)
+    uses the planar aligner (monocular_planar_align); --subject-height-m sets its
+    scale (default: native monocular scale; fixed camera only).
+    --no-calibrate disables it. See sam3dinov3_calib.py.
 
 Usage:
     uv run python -u vaila/sam3dinov3_visualize.py \
@@ -115,6 +125,11 @@ try:
     from .dialogsuser import ask_output_directory
 except ImportError:
     from dialogsuser import ask_output_directory  # ty: ignore[unresolved-import]
+
+try:
+    from . import sam3dinov3_calib as _calib
+except ImportError:
+    import sam3dinov3_calib as _calib  # ty: ignore[unresolved-import]
 
 VIDEO_EXTENSIONS = {".mp4", ".avi", ".mov", ".mkv", ".webm", ".m4v"}
 # Match SAM3 composite alpha (~0.45) for selected-ID contour fills.
@@ -1375,7 +1390,11 @@ def write_selected_artifacts(
     for source in run_dir.rglob("*"):
         if not source.is_file() or source == output_dir or output_dir in source.parents:
             continue
-        if "source_artifacts" in source.parts:
+        if "source_artifacts" in source.parts or "calibrated" in source.parts:
+            continue
+        if source.name.endswith((".blend", ".blend1")) or any(
+            part.startswith("meshes_") for part in source.parts
+        ):
             continue
         if source.name.endswith("_sam3dinov3_overlay.mp4") or source.name.endswith(
             "_sam3dinov3_overlay.avi"
@@ -1429,6 +1448,103 @@ def _write_monocular_blender_companion(
     _log(f"Blender companion (upright, monocular_y_down) -> {script}")
 
 
+def _run_calibration(
+    run_dir: Path,
+    output_dir: Path,
+    selected_ids: Sequence[int],
+    payload: dict[str, Any],
+    stem: str,
+    *,
+    calibrate: bool | None,
+    calib_dir: Path | str | None,
+    dlt3d: Path | str | None,
+    ref3d: Path | str | None,
+    calib_pixels: Path | str | None,
+    dlt2d: Path | str | None = None,
+    ref2d: Path | str | None = None,
+    homographies: Path | str | None = None,
+    subject_height_m: float | None = None,
+    make_blend: bool = True,
+    export_mesh: str = "none",
+    mono_scale: float | None = None,
+) -> dict[str, Any] | None:
+    """Place each selected ID's monocular 3D in the DLT lab frame (best effort)."""
+    calib = _calib.find_calib_inputs(
+        output_dir,
+        run_dir,
+        calib_dir,
+        dlt3d=dlt3d,
+        ref3d=ref3d,
+        pixels=calib_pixels,
+        dlt2d=dlt2d,
+        ref2d=ref2d,
+        homographies=homographies,
+    )
+    if not calib.usable:
+        msg = f"Calibration: {_calib.describe(calib)}"
+        if calibrate:
+            raise FileNotFoundError(
+                msg
+                + "; pass --calib-dir / --dlt3d / --ref3d / --ref2d / --dlt2d"
+                + (f" (given: --calib-dir {calib_dir})" if calib_dir else "")
+            )
+        _log(msg + " -- monocular stays in the camera frame.")
+        return None
+    _log(f"Calibration: {_calib.describe(calib)} (from {calib.source_dir or 'explicit paths'})")
+    fps = _safe_float(payload.get("fps"), 30.0) or 30.0
+    width, height = _safe_int(payload.get("width")), _safe_int(payload.get("height"))
+    image_size = (width, height) if width and height else None
+    results: dict[str, Any] = {
+        "mode": calib.kind,
+        "inputs": {
+            k: str(v)
+            for k, v in (
+                ("dlt3d", calib.dlt3d),
+                ("ref3d", calib.ref3d),
+                ("dlt2d", calib.dlt2d),
+                ("ref2d", calib.ref2d),
+                ("homographies", calib.homographies),
+                ("pixels", calib.pixels),
+            )
+            if v
+        },
+        "ids": {},
+    }
+    multi = len(selected_ids) > 1
+    for sid in selected_ids:
+        target = output_dir / "calibrated" / (f"id_{sid:02d}" if multi else "")
+        try:
+            summary = _calib.calibrate_selected_id(
+                output_dir,
+                sid,
+                calib,
+                stem=stem,
+                fps=fps,
+                export_mesh="none" if multi else export_mesh,
+                output_dir=target,
+                subject_height_m=subject_height_m,
+                image_size=image_size,
+                make_blend=make_blend,
+                mono_scale=mono_scale,
+            )
+        except Exception as exc:  # one ID failing must not lose the rendered video
+            _log(f"WARNING: calibration of ID {sid} failed: {exc}")
+            results["ids"][str(sid)] = {"error": str(exc)}
+            summary = None
+        if summary:
+            results["ids"][str(sid)] = summary
+            stats = summary.get("stats", {})
+            if "reprojection_px_mean" in stats:
+                quality = f"reproj {stats['reprojection_px_mean']:.2f} px"
+            else:
+                quality = f"foot XY vs floor {stats.get('foot_xy_err_m_mean', float('nan')):.3f} m"
+            _log(
+                f"ID {sid} calibrated [{summary.get('mode')}] -> {summary['calibrated_dir']} "
+                f"({quality}, {summary.get('camera_mode') or 'fixed'} camera)"
+            )
+    return results if results["ids"] else None
+
+
 def visualize_selected_ids(
     run_dir: Path,
     video_path: Path,
@@ -1438,8 +1554,24 @@ def visualize_selected_ids(
     markers_csv: Path | str | None = None,
     overwrite: bool = False,
     export_mesh: str = "none",
+    calibrate: bool | None = None,
+    calib_dir: Path | str | None = None,
+    dlt3d: Path | str | None = None,
+    ref3d: Path | str | None = None,
+    calib_pixels: Path | str | None = None,
+    dlt2d: Path | str | None = None,
+    ref2d: Path | str | None = None,
+    homographies: Path | str | None = None,
+    subject_height_m: float | None = None,
+    make_blend: bool = True,
+    mono_scale: float | None = None,
 ) -> dict[str, Any]:
-    """Render one overlay video + filtered artifacts for one or more person IDs."""
+    """Render one overlay video + filtered artifacts for one or more person IDs.
+
+    ``calibrate``: None = automatic (run when a calibration is found), True = require
+    one, False = never. A found/forced calibration places each ID's monocular 3D in the
+    metric DLT lab frame under ``<output>/calibrated/`` (see ``sam3dinov3_calib``).
+    """
     selected_ids = normalize_selected_ids(selected_ids)
     ids_tag = format_ids_tag(selected_ids)
     run_dir = resolve_run_dir(run_dir, video_path)
@@ -1456,6 +1588,23 @@ def visualize_selected_ids(
     output_dir = output_dir.expanduser().resolve()
     if output_dir.exists() and any(output_dir.iterdir()) and not overwrite:
         raise FileExistsError(f"Output directory is not empty: {output_dir} (use --overwrite)")
+    if calibrate:  # explicitly requested: fail BEFORE rendering if nothing usable exists
+        probe = _calib.find_calib_inputs(
+            output_dir,
+            run_dir,
+            calib_dir,
+            dlt3d=dlt3d,
+            ref3d=ref3d,
+            pixels=calib_pixels,
+            dlt2d=dlt2d,
+            ref2d=ref2d,
+            homographies=homographies,
+        )
+        if not probe.usable:
+            raise FileNotFoundError(
+                f"Calibration requested but none found: {_calib.describe(probe)}"
+                + (f" (given: --calib-dir {calib_dir})" if calib_dir else "")
+            )
     output_dir.mkdir(parents=True, exist_ok=True)
 
     records_multi = _records_by_frame_multi(payload, selected_ids)
@@ -1595,6 +1744,30 @@ def visualize_selected_ids(
                 "to get body-mesh vertices for Blender export."
             )
 
+    calibration_info: dict[str, Any] | None = None
+    if calibrate is not False:
+        calibration_info = _run_calibration(
+            run_dir,
+            output_dir,
+            selected_ids,
+            payload,
+            video_path.stem,
+            calibrate=calibrate,
+            calib_dir=calib_dir,
+            dlt3d=dlt3d,
+            ref3d=ref3d,
+            calib_pixels=calib_pixels,
+            dlt2d=dlt2d,
+            ref2d=ref2d,
+            homographies=homographies,
+            subject_height_m=subject_height_m,
+            make_blend=make_blend,
+            mono_scale=mono_scale,
+            export_mesh=(
+                "obj" if (len(selected_ids) == 1 and (output_dir / "meshes").is_dir()) else "none"
+            ),
+        )
+
     manifest: dict[str, Any] = {
         "schema": "vaila_sam3dinov3_selected_id_v1",
         "source_run": str(run_dir),
@@ -1615,6 +1788,7 @@ def visualize_selected_ids(
         "mesh_export_dir": str(mesh_export_dir) if mesh_export_dir is not None else None,
         "n_mesh_frames_exported": n_mesh_exported,
         "created_at": dt.datetime.now().astimezone().isoformat(),
+        "calibration": calibration_info,
     }
     if len(selected_ids) == 1:
         manifest["selected_id"] = selected_ids[0]
@@ -1681,6 +1855,7 @@ def visualize_selected_id(
     markers_csv: Path | str | None = None,
     overwrite: bool = False,
     export_mesh: str = "none",
+    **calib_kwargs: Any,
 ) -> dict[str, Any]:
     """Compat wrapper: visualize a single person ID."""
     return visualize_selected_ids(
@@ -1691,6 +1866,7 @@ def visualize_selected_id(
         markers_csv=markers_csv,
         overwrite=overwrite,
         export_mesh=export_mesh,
+        **calib_kwargs,
     )
 
 
@@ -1723,9 +1899,13 @@ def run_visualizer_gui(existing_root: tk.Tk | tk.Toplevel | None = None) -> None
         "output": tk.StringVar(),
         "id": tk.StringVar(),
         "available": tk.StringVar(value=""),
+        "calib": tk.StringVar(),
+        "height": tk.StringVar(),
         "status": tk.StringVar(value="Choose a processed_sam3dinov3_* directory first."),
     }
     export_mesh_var = tk.BooleanVar(value=False)
+    calibrate_var = tk.BooleanVar(value=True)
+    blend_var = tk.BooleanVar(value=True)
     frame = ttk.Frame(dialog, padding=14)
     frame.grid(sticky="nsew")
     ttk.Label(
@@ -1840,8 +2020,37 @@ def run_visualizer_gui(existing_root: tk.Tk | tk.Toplevel | None = None) -> None
         text="Export mesh sequence (.obj, for Blender — needs --save-mesh in the source run)",
         variable=export_mesh_var,
     ).grid(column=0, row=7, columnspan=3, sticky="w", pady=2)
+
+    def browse_calib() -> None:
+        chosen = filedialog.askdirectory(parent=dialog, title="Calibration folder (calib)")
+        if chosen:
+            vars_["calib"].set(chosen)
+            found = _calib.find_calib_inputs(None, None, chosen)
+            vars_["status"].set(f"Calibration: {_calib.describe(found)}")
+
+    ttk.Label(frame, text="Calib folder (optional)").grid(column=0, row=8, sticky="w", pady=3)
+    ttk.Entry(frame, textvariable=vars_["calib"], width=66).grid(
+        column=1, row=8, sticky="ew", padx=6
+    )
+    ttk.Button(frame, text="Browse…", command=browse_calib).grid(column=2, row=8)
+    ttk.Checkbutton(
+        frame,
+        text="Calibrate monocular with DLT3D when a calib folder/files are found (-> calibrated/)",
+        variable=calibrate_var,
+    ).grid(column=0, row=9, columnspan=3, sticky="w", pady=2)
+    ttk.Checkbutton(
+        frame,
+        text="Also save .blend/.blend1 with headless Blender (~120 MB each)",
+        variable=blend_var,
+    ).grid(column=1, row=10, columnspan=2, sticky="e", pady=2)
+    ttk.Label(frame, text="Subject height m (sets body size)").grid(
+        column=0, row=10, sticky="w", pady=3
+    )
+    ttk.Entry(frame, textvariable=vars_["height"], width=12).grid(
+        column=1, row=10, sticky="w", padx=6
+    )
     ttk.Label(frame, textvariable=vars_["status"], foreground="#7a4f00", wraplength=560).grid(
-        column=0, row=8, columnspan=3, sticky="w", pady=(8, 4)
+        column=0, row=11, columnspan=3, sticky="w", pady=(8, 4)
     )
 
     def run() -> None:
@@ -1862,7 +2071,7 @@ def run_visualizer_gui(existing_root: tk.Tk | tk.Toplevel | None = None) -> None
         export_mesh = "obj" if export_mesh_var.get() else "none"
         id_args = [str(i) for i in selected]
         cli = [
-            "uv run python -u vaila/sam3dinov3_visualize.py",
+            "uv run --no-sync python -u vaila/sam3dinov3_visualize.py",
             "--sam3d-results",
             str(run_dir),
             "--video",
@@ -1876,7 +2085,25 @@ def run_visualizer_gui(existing_root: tk.Tk | tk.Toplevel | None = None) -> None
             cli.extend(["--markers-csv", str(markers_csv_path)])
         if export_mesh != "none":
             cli.extend(["--export-mesh", export_mesh])
-        _log("GUI equivalent CLI: " + " ".join(cli))
+        calib_text = vars_["calib"].get().strip()
+        calib_path = Path(calib_text).expanduser() if calib_text else None
+        if not calibrate_var.get():
+            cli.append("--no-calibrate")
+        elif calib_path is not None:
+            cli.extend(["--calib-dir", str(calib_path)])
+        height_text = vars_["height"].get().strip()
+        try:
+            subject_height = float(height_text.replace(",", ".")) if height_text else None
+        except ValueError:
+            messagebox.showerror(
+                "SAM3+DINOv3 3D visualization", "Subject height must be a number.", parent=dialog
+            )
+            return
+        if subject_height:
+            cli.extend(["--subject-height-m", f"{subject_height:g}"])
+        if not blend_var.get():
+            cli.append("--no-blend")
+        _log("GUI equivalent CLI: " + _quote_cli(cli))
         vars_["status"].set("Rendering selected ID(s); the window remains responsive…")
 
         def worker() -> None:
@@ -1888,6 +2115,12 @@ def run_visualizer_gui(existing_root: tk.Tk | tk.Toplevel | None = None) -> None
                     output,
                     markers_csv=markers_csv_path,
                     export_mesh=export_mesh,
+                    calibrate=False
+                    if not calibrate_var.get()
+                    else (True if calib_path is not None else None),
+                    calib_dir=calib_path,
+                    subject_height_m=subject_height,
+                    make_blend=blend_var.get(),
                 )
                 label = (
                     f"ID {selected[0]}" if len(selected) == 1 else f"IDs {format_ids_tag(selected)}"
@@ -1918,9 +2151,9 @@ def run_visualizer_gui(existing_root: tk.Tk | tk.Toplevel | None = None) -> None
         threading.Thread(target=worker, daemon=True).start()
 
     ttk.Button(frame, text="Run selected ID(s)", command=run).grid(
-        column=1, row=9, sticky="w", padx=6, pady=(10, 0)
+        column=1, row=12, sticky="w", padx=6, pady=(10, 0)
     )
-    ttk.Button(frame, text="Cancel", command=dialog.destroy).grid(column=2, row=9, pady=(10, 0))
+    ttk.Button(frame, text="Cancel", command=dialog.destroy).grid(column=2, row=12, pady=(10, 0))
     dialog.protocol("WM_DELETE_WINDOW", dialog.destroy)
     _show_dialog_in_front(dialog)
     if owns_root:
@@ -1976,6 +2209,63 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument(
+        "--calib-dir",
+        type=Path,
+        default=None,
+        help=(
+            "Folder with the calibration (*.dlt3d, or *.ref3d + pixel CSV of its points). "
+            "Default: a 'calib' folder next to/inside the run. Found calibration places the "
+            "monocular 3D in the metric lab frame under <output>/calibrated/."
+        ),
+    )
+    parser.add_argument("--dlt3d", type=Path, default=None, help="Ready .dlt3d (1 or N rows).")
+    parser.add_argument(
+        "--dlt2d", type=Path, default=None, help="Ready floor .dlt2d (planar mode, fixed camera)."
+    )
+    parser.add_argument(
+        "--ref2d",
+        type=Path,
+        default=None,
+        help="Floor control points (.ref2d, metres); with --calib-pixels builds the .dlt2d.",
+    )
+    parser.add_argument(
+        "--homographies",
+        type=Path,
+        default=None,
+        help="Planar Geo homographies.npz (planar mode).",
+    )
+    parser.add_argument(
+        "--subject-height-m",
+        type=lambda v: float(v) if float(v) > 0 else (_ for _ in ()).throw(ValueError("> 0")),
+        default=None,
+        help=(
+            "Subject height (m): sets the monocular body size in planar mode and, in DLT3D "
+            "mode, derives --mono-scale from the monocular stature (default: native size)."
+        ),
+    )
+    parser.add_argument(
+        "--mono-scale",
+        type=lambda v: float(v) if float(v) > 0 else (_ for _ in ()).throw(ValueError("> 0")),
+        default=None,
+        help=(
+            "DLT3D mode: body-size factor of the monocular shape (default 1.0 = native). "
+            "SAM 3D Body measured ~4.7%% smaller than a 3-camera REC3D (use ~1.04-1.05); "
+            "wins over --subject-height-m."
+        ),
+    )
+    parser.add_argument("--ref3d", type=Path, default=None, help="Control points (.ref3d).")
+    parser.add_argument(
+        "--calib-pixels", type=Path, default=None, help="Clicked pixels of the .ref3d points."
+    )
+    parser.add_argument(
+        "--no-calibrate", action="store_true", help="Never run the DLT3D calibration step."
+    )
+    parser.add_argument(
+        "--no-blend",
+        action="store_true",
+        help="Skip the headless Blender run that saves the .blend/.blend1 (each ~120 MB).",
+    )
+    parser.add_argument(
         "--list-ids", action="store_true", help="Print available IDs and exit without rendering."
     )
     parser.add_argument(
@@ -2005,6 +2295,44 @@ def build_parser() -> argparse.ArgumentParser:
         help="With --recursive: -1 unlimited (default), 0 root only, 1-99 levels below --sam3d-results.",
     )
     return parser
+
+
+def _quote_cli(parts: Sequence[str]) -> str:
+    """Copy/paste-safe command line (quotes paths with spaces on POSIX and Windows)."""
+    if os.name == "nt":
+        import subprocess
+
+        return " ".join([str(parts[0]), subprocess.list2cmdline([str(p) for p in parts[1:]])])
+    import shlex
+
+    return " ".join(shlex.quote(str(p)) if i else str(p) for i, p in enumerate(parts))
+
+
+def _calib_kwargs(args: argparse.Namespace) -> dict[str, Any]:
+    explicit = any(
+        (
+            args.calib_dir,
+            args.dlt3d,
+            args.ref3d,
+            args.calib_pixels,
+            args.dlt2d,
+            args.ref2d,
+            args.homographies,
+        )
+    )
+    return {
+        "calibrate": False if args.no_calibrate else (True if explicit else None),
+        "calib_dir": args.calib_dir,
+        "dlt3d": args.dlt3d,
+        "ref3d": args.ref3d,
+        "calib_pixels": args.calib_pixels,
+        "dlt2d": args.dlt2d,
+        "ref2d": args.ref2d,
+        "homographies": args.homographies,
+        "subject_height_m": args.subject_height_m,
+        "mono_scale": args.mono_scale,
+        "make_blend": not args.no_blend,
+    }
 
 
 def _run_recursive_batch(args: argparse.Namespace) -> int:
@@ -2079,6 +2407,7 @@ def _run_recursive_batch(args: argparse.Namespace) -> int:
                         markers_csv=args.markers_csv,
                         overwrite=args.overwrite,
                         export_mesh=args.export_mesh,
+                        **_calib_kwargs(args),
                     )
                     total_rendered += 1
                 except Exception as exc:
@@ -2173,6 +2502,19 @@ def main(argv: list[str] | None = None) -> int:
             f"ids={selected_ids} output={output_dir}"
         )
         print(f">> Marker source: {marker_note}")
+        if not args.no_calibrate:
+            found = _calib.find_calib_inputs(
+                output_dir,
+                run_dir,
+                args.calib_dir,
+                dlt3d=args.dlt3d,
+                ref3d=args.ref3d,
+                pixels=args.calib_pixels,
+                dlt2d=args.dlt2d,
+                ref2d=args.ref2d,
+                homographies=args.homographies,
+            )
+            print(f">> Calibration: {_calib.describe(found)}")
         return 0
 
     visualize_selected_ids(
@@ -2183,6 +2525,7 @@ def main(argv: list[str] | None = None) -> int:
         markers_csv=args.markers_csv,
         overwrite=args.overwrite,
         export_mesh=args.export_mesh,
+        **_calib_kwargs(args),
     )
     return 0
 

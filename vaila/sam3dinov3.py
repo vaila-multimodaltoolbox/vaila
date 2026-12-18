@@ -2317,6 +2317,26 @@ def _build_dry_run_report(
 # --------------------------------------------------------------------------- #
 # GUI
 # --------------------------------------------------------------------------- #
+def _focal_from_dlt3d(path: Path, parser: argparse.ArgumentParser) -> float:
+    """Focal length (px) of the first row of a .dlt3d, via the DLT decomposition."""
+    try:
+        from .monocular_dlt_align import decompose_dlt3d, load_dlt3d_file
+    except ImportError:
+        from monocular_dlt_align import (  # ty: ignore[unresolved-import]
+            decompose_dlt3d,
+            load_dlt3d_file,
+        )
+    try:
+        _, coeffs = load_dlt3d_file(path)
+        focal = float(decompose_dlt3d(coeffs[0]).focal_px)
+    except (OSError, ValueError, np.linalg.LinAlgError) as exc:
+        parser.error(f"--focal-from-dlt3d {path}: {exc}")
+    if not np.isfinite(focal) or focal <= 0:
+        parser.error(f"--focal-from-dlt3d {path}: no valid focal length")
+    _log(f"Focal length {focal:.1f} px taken from {Path(path).name}")
+    return focal
+
+
 def _gui_launch_argv(cli: list[str]) -> list[str]:
     """Turn the mirrored ``uv run ... vaila/sam3dinov3.py <args>`` into a real argv.
 
@@ -2789,6 +2809,16 @@ def _build_parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument(
+        "--focal-from-dlt3d",
+        type=Path,
+        default=None,
+        help=(
+            "Take the focal length from this camera's .dlt3d (first row) instead of the default "
+            "FOV. A wide lens (DLT focal ~860 px) run with the 2203 px default gives depth ~2.5x "
+            "too large and a ~5% small body; --focal-px wins when both are given."
+        ),
+    )
+    parser.add_argument(
         "--intrinsics-toml",
         type=Path,
         default=None,
@@ -3055,6 +3085,8 @@ def main() -> None:
         parser.error("--focal-px must be > 0")
     if args.intrinsics_toml is not None and not Path(args.intrinsics_toml).is_file():
         parser.error(f"--intrinsics-toml not found: {args.intrinsics_toml}")
+    if args.focal_from_dlt3d is not None and args.focal_px is None:
+        args.focal_px = _focal_from_dlt3d(args.focal_from_dlt3d, parser)
     if args.stride < 1:
         parser.error("--stride must be >= 1")
     if args.fresh and args.resume is not None:

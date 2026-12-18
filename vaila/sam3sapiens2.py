@@ -5,7 +5,7 @@ Authors: Paulo Santiago, Sergio Barroso, Felipe Dias, Lennin Abrão
 Email: paulosantiago@usp.br
 GitHub: https://github.com/vaila-multimodaltoolbox/vaila
 Creation Date: 30 July 2026
-Update Date: 28 October 2026
+Update Date: 17 December 2026
 Version: 0.4.14
 
 Description:
@@ -247,14 +247,24 @@ _DERIVED_VIDEO_PARENT_RE = re.compile(
 )
 
 
-def _is_derived_video(path: Path) -> bool:
+def _is_derived_video(path: Path, stop_at: Path | None = None) -> bool:
     """True for a rendered overlay/derived video that must never be treated
     as raw input, via two independent signals (either is sufficient):
     the file's own name matches a known overlay suffix, or the file lives
-    inside a directory whose name marks it as a processed/derived output."""
+    inside a directory whose name marks it as a processed/derived output.
+
+    ``stop_at``: the directory the user explicitly chose as input. It and its
+    ancestors are not inspected, so raw videos the user placed inside a
+    ``processed_*`` folder (e.g. ``processed_sam3dinov3_*/Subject/``) are
+    still found when that folder is selected on purpose."""
     if _DERIVED_VIDEO_SUFFIX_RE.search(path.stem.lower()):
         return True
-    return any(_DERIVED_VIDEO_PARENT_RE.search(parent.name.lower()) for parent in path.parents)
+    for parent in path.parents:
+        if stop_at is not None and parent == stop_at:
+            break
+        if _DERIVED_VIDEO_PARENT_RE.search(parent.name.lower()):
+            return True
+    return False
 
 
 def _find_videos(path: Path) -> list[Path]:
@@ -267,7 +277,7 @@ def _find_videos(path: Path) -> list[Path]:
         (
             p
             for p in path.iterdir()
-            if p.is_file() and p.suffix.lower() in VIDEO_EXTENSIONS and not _is_derived_video(p)
+            if p.is_file() and p.suffix.lower() in VIDEO_EXTENSIONS and not _is_derived_video(p, stop_at=path)
         ),
         key=lambda p: p.name.lower(),
     )

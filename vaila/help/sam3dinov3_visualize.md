@@ -1,7 +1,7 @@
 # SAM3+DINOv3 3D — Visualize selected ID(s)
 
 **Version:** 0.4.19
-**Updated:** 2026-12-09
+**Updated:** 2026-12-17
 
 This CPU-only tool rerenders an existing `processed_sam3dinov3_*` (SAM3+DINOv3 3D / SAM 3D Body) result. It does not load SAM3 or SAM 3D Body weights, so it is safe to run right after a GPU inference run to isolate one or more people, and does not repeat GPU allocation.
 
@@ -63,6 +63,17 @@ Stop Motion OBJ loads `meshes_obj/` raw and does not convert axes, so the person
 > **Note:** `sam3sapiens2_visualize.py` (SAM3+Sapiens2, 2D/3D **keypoints only**) has no surface mesh — Sapiens2 does not regress a body mesh, only joints — so mesh export only applies to the SAM3+DINOv3 3D pipeline. If you only need a skeleton in Blender, drive an Empty/Armature per joint from the `*_id_NN_mhr70_rec3d.csv` (or the Sapiens2 equivalent) instead.
 
 If the source run has no `meshes/` (the common case — mesh export is off by default in `sam3dinov3.py` because it is large, ~220 KB/person/frame), `--export-mesh` logs a warning and skips silently; rerun `sam3dinov3.py` with `--save-mesh` first.
+
+## Calibrated monocular (DLT3D, `calibrated/`)
+
+When a calibration is available, the selected ID's monocular 3D is also saved already placed in the metric lab frame (Z up, metres, floor Z = 0), next to the camera-frame CSVs, which stay untouched.
+
+- **Auto-discovery:** a `calib/` folder inside the ID folder, the run folder or their parents, holding either a ready `*.dlt3d`, or a `*.ref3d` plus the clicked pixels of its points (for example `*_overlay_markers_1_line.csv`). Body-marker CSVs (`*_id_NN_markers.csv`) are never taken as calibration pixels.
+- **Override:** `--calib-dir DIR`, or `--dlt3d`, `--ref3d`, `--calib-pixels`; `--no-calibrate` turns it off. GUI: "Calib folder" field and checkbox.
+- **Fixed or moving camera:** one DLT row = fixed camera. One row per frame (a pixel file with N rows, or a `.dlt3d` from `freekiki` / `fifa_to_dlt`) = moving camera; each frame uses its own camera and frames with a non-physical camera are skipped.
+- **Planar mode (no `.ref3d`):** with a floor `.ref2d` (metres) plus the clicked pixels of its points (for example `*_1_line.csv`), a ready `.dlt2d`, or a Planar Geo `homographies.npz`, the planar aligner (`monocular_planar_align`) is used. Priority: `.dlt3d` > `.ref3d` > `.dlt2d` > `.ref2d` > `homographies.npz`. Flags: `--ref2d`, `--dlt2d`, `--homographies`, `--calib-pixels`; `--subject-height-m` sets the scale (without it the native monocular scale is kept). `--mono-scale F` (DLT3D) or `--subject-height-m H` corrects the monocular body size (SAM 3D Body measured ~4.7 % small; see `monocular_dlt_align`), and a warning suggests `--focal-px` for `sam3dinov3` when its focal differs from the calibrated camera. A `.ref3d` whose points are all on one plane is also routed to planar. Planar uses a fixed camera (the camera pose comes from the first frame) and is less accurate in depth than DLT3D when the camera is low and grazing the floor.
+- **Uses the corrected 2D:** if a manually corrected markers CSV was applied, the placement is solved from those pixels.
+- **Output:** `calibrated/vaila_mono_dlt_<time>/` with `.csv/.3d`, `_m.c3d`/`_mm.c3d`, `.bvh`, `meshes_obj/` (with `--export-mesh obj`), the Blender script (skeleton + mesh), `<stem>.dlt3d` and `calibration_report.json` (reprojection, foot-to-floor, share inside the calibrated volume). The manifest has a `calibration` block.
 
 ## CLI
 
