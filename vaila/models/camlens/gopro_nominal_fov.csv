@@ -1,0 +1,10 @@
+camera,aspect,lens,hfov_min_deg,hfov_max_deg,vfov_min_deg,vfov_max_deg,dfov_min_deg,dfov_max_deg
+HERO10 Black,16:9,superview,99,121,75,93,121,148
+HERO10 Black,16:9,wide,92,118,53,69,105,133
+HERO10 Black,16:9,linear,75,92,47,61,83,100
+HERO10 Black,16:9,linear_horizon_level,67,87,41,56,75,95
+HERO10 Black,16:9,narrow,67,73,41,45,75,81
+HERO10 Black,4:3,wide,92,121,70,93,113,148
+HERO10 Black,4:3,linear,75,92,60,76,88,105
+HERO10 Black,4:3,linear_horizon_level,75,87,60,71,88,100
+HERO10 Black,4:3,narrow,67,73,53,58,80,85

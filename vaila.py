@@ -6,11 +6,12 @@ Author: Paulo Roberto Pereira Santiago
 Email: paulosantiago@usp.br
 GitHub: https://github.com/vaila-multimodaltoolbox/vaila
 Creation Date: 07 October 2024
-Update Date: 17 December 2026
+Update Date: 23 December 2026
 Version: 0.4.19
 
 Example of usage:
-uv run --no-sync vaila.py
+vaila                      # venv Python, never re-syncs (keeps CUDA torch)
+bash bin/run_vaila.sh      # same, from the checkout
 
 
 Description:
@@ -364,7 +365,7 @@ if platform.system() == "Darwin":  # macOS
         pass
 
 text = r"""
-    vailá - 17.Dec.2026 v0.4.19 (Python 3.12.16)
+    vailá - 23.Dec.2026 v0.4.19 (Python 3.12.16)
                                              o
                                 _,  o |\  _,/
                           |  |_/ |  | |/ / |
@@ -484,7 +485,7 @@ class Vaila(tk.Tk):
 
         """
         super().__init__(className="vaila")
-        self.title("vailá - 17.Dec.2026 v0.4.19 (Python 3.12.16)")
+        self.title("vailá - 23.Dec.2026 v0.4.19 (Python 3.12.16)")
         self._main_canvas: tk.Canvas | None = None
         self._scrollable_frame: tk.Frame | None = None
         self._canvas_window_id: int | None = None
@@ -1953,15 +1954,21 @@ class Vaila(tk.Tk):
         body.grid_rowconfigure(0, weight=1)
         body.grid_columnconfigure(0, weight=1)
 
-        grid = tk.Frame(canvas)
-        canvas.create_window((0, 0), window=grid, anchor="nw")
+        grid = tk.Frame(canvas, padx=12, pady=8)
+        grid_window = canvas.create_window((0, 0), window=grid, anchor="nw")
         for col in range(columns):
             grid.grid_columnconfigure(col, weight=1, uniform="chooser")
 
         def _sync_scrollregion(_event=None):
             canvas.configure(scrollregion=canvas.bbox("all"))
 
+        def _fit_grid_width(event):
+            # Stretch the button grid to the visible width (centred columns);
+            # never below its natural width so the horizontal scrollbar still works.
+            canvas.itemconfigure(grid_window, width=max(event.width, grid.winfo_reqwidth()))
+
         grid.bind("<Configure>", _sync_scrollregion)
+        canvas.bind("<Configure>", _fit_grid_width)
 
         def _wheel_y(event):
             canvas.yview_scroll(int(-1 * (event.delta / 120)), "units")

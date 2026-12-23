@@ -299,3 +299,5 @@ AGENTS.md.bak-*
 # Local anthropometry volunteer benchmarks and cohort CSVs (private data)
 local_benchmarks/
 
+# local launcher written by bin/install_vaila_command.ps1
+/vaila.cmd

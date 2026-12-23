@@ -1,92 +1,24 @@
 <!DOCTYPE html>
-<html lang="pt-BR">
+<html lang="en">
 <head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>vailá - vaila_lensdistortvideo</title>
-    <style>
-        body {
-            font-family: Arial, sans-serif;
-            margin: 40px;
-            line-height: 1.6;
-            background-color: #f5f5f5;
-        }
-        .container {
-            max-width: 800px;
-            margin: 0 auto;
-            background: white;
-            padding: 30px;
-            border-radius: 8px;
-            box-shadow: 0 2px 10px rgba(0,0,0,0.1);
-        }
-        h1 { color: #2c3e50; border-bottom: 3px solid #3498db; padding-bottom: 10px; }
-        h2 { color: #34495e; margin-top: 30px; }
-        .module-info { background: #ecf0f1; padding: 15px; border-radius: 5px; margin: 20px 0; }
-        .functions { background: #f8f9fa; padding: 15px; border-left: 4px solid #28a745; margin: 15px 0; }
-        .docstring { background: #fff3cd; padding: 15px; border-left: 4px solid #ffc107; margin: 15px 0; }
-        .errorr { background: #f8d7da; padding: 15px; border-left: 4px solid #dc3545; margin: 15px 0; }
-        code { background: #e9ecef; padding: 2px 6px; border-radius: 3px; }
-        pre { background: #f8f9fa; padding: 15px; border-radius: 5px; overflow-x: auto; }
-        .footer { margin-top: 40px; padding-top: 20px; border-top: 1px solid #dee2e6; color: #6c757d; font-size: 0.9em; }
-    </style>
+<meta charset="utf-8">
+<title>vaila_lensdistortvideo</title>
+<style>body{font-family:system-ui,sans-serif;max-width:860px;margin:2em auto;padding:0 1em;line-height:1.5}pre{background:#f4f4f4;padding:.8em;overflow-x:auto}table{border-collapse:collapse}td,th{border:1px solid #ccc;padding:4px 8px}</style>
 </head>
 <body>
-    <div class="container">
-        <h1>vailá - vaila_lensdistortvideo</h1>
-
-        <div class="module-info">
-            <h3>📋 Module Information</h3>
-            <p><strong>Category:</strong> Tools</p>
-            <p><strong>File:</strong> vaila\vaila_lensdistortvideo.py</p>
-            <p><strong>Lines:</strong> 349</p>
-            <p><strong>Size:</strong> 11795 characters</p>
-            <p><strong>Version:</strong> 0.3.114</p>
-        <p><strong>Updated:</strong> 25 August 2026</p>
-            <p><strong>Author:</strong> Prof. Paulo R. P. Santiago</p>
-            <p><strong>GUI Interface:</strong> ✅ Yes</p>
-        </div>
-
-        
-
-        <div class="docstring">
-            <h3>📖 Description</h3>
-            <pre>
-===============================================================================
-vaila_lensdistortvideo.py
-===============================================================================
-Author: Prof. Paulo R. P. Santiago
-Date: 20 December 2024
-Version: 0.3.45
-Python Version: 3.12.8
-===============================================================================
-
-Camera Calibration Parameters and Their Meanings
-=================================================
-
-This script processes videos by applying lens distortion correction based on
-intrinsic camera parameters and distortion coefficients. It also demonstrates
-how to calculate these parameters using field of view (FOV) and resolution.
-
-Intrinsic Camera Parameters:
------------------------------
-1. fx, fy (Focal Length):
-   - Represent the focal length of the lens in pixels along the x-axis (fx) and y-axis (fy).
-   - Larger values indicate a narrower field of view.
-   - Calculated using the formula:
-     fx = (width / 2) / tan(horizonta...</pre>
-        </div>
-
-        <div class="functions">
-            <h3>🔧 Main Functions</h3>
-            <p><strong>Total functions found:</strong> 5</p>
-            <ul><li><code>load_distortion_parameters</code></li><li><code>process_video</code></li><li><code>select_directory</code></li><li><code>select_file</code></li><li><code>run_distortvideo</code></li></ul>
-        </div>
-
-        <div class="footer">
-            <p>📅 Generated automatically on: 23/05/2026 17:30:00</p>
-            <p>🔗 Part of vailá - Multimodal Toolbox</p>
-            <p>🌐 <a href="https://github.com/vaila-multimodaltoolbox/vaila">GitHub Repository</a></p>
-        </div>
-    </div>
+<h1>vaila_lensdistortvideo</h1>
+<h2>Module Information</h2>
+<ul>
+<li><strong>Category:</strong> Tools</li>
+<li><strong>File:</strong> <code>vaila/vaila_lensdistortvideo.py</code></li>
+<li><strong>Version:</strong> 0.4.19</li>
+<li><strong>Updated:</strong> 2026-12-23</li>
+<li><strong>GUI Interface:</strong> Yes</li>
+</ul>
+<h2>What it does</h2>
+<p>Removes lens distortion from every video of a folder with one lens TOML (from <code>lens_distortion.py</code> or Chessboard Calib). Frame count, frame rate and audio are kept, and the camera of each corrected video is written as <code>_intrinsics.toml</code>. A lens made for another resolution is scaled when the aspect ratio is the same, and refused otherwise.</p>
+<pre><code>
+python vaila/vaila_lensdistortvideo.py --input_dir videos/ --params_file lens.toml [--output_dir out/]
+</code></pre>
 </body>
 </html>

@@ -39,313 +39,122 @@
 </head>
 <body>
     <div class="container">
-        <h1>vailá - numberframes.py</h1>
+        <h1><i>vailá</i> - numberframes.py</h1>
 
         <div class="module-info">
-            <h3>📋 Module Information</h3>
+            <h3>Module Information</h3>
             <p><strong>Category:</strong> Tools</p>
             <p><strong>File:</strong> vaila/numberframes.py</p>
-            <p><strong>Version:</strong> 0.4.14</p>
-            <p><strong>Updated:</strong> 27 October 2026</p>
+            <p><strong>Version:</strong> 0.4.19</p>
+            <p><strong>Updated:</strong> 23 December 2026</p>
             <p><strong>Author:</strong> Paulo R. P. Santiago</p>
             <p><strong>Email:</strong> paulosantiago@usp.br</p>
             <p><strong>GitHub:</strong> <a href="https://github.com/vaila-multimodaltoolbox/vaila">vaila-multimodaltoolbox/vaila</a></p>
-            <p><strong>GUI Interface:</strong> ✅ Yes</p>
+            <p><strong>GUI Interface:</strong> Yes (<i>vailá</i> Frame C &rarr; Video and Image &rarr; <strong>Metadata info</strong>)</p>
             <p><strong>License:</strong> GNU Lesser General Public License v3.0</p>
         </div>
 
         <div class="docstring">
-            <h2>📖 Description</h2>
-            <p>This script provides <strong>scientific-grade video metadata extraction</strong> with high precision for research applications. It also <strong>Adjusts real FPS</strong>: retags container frame rate (stream-copy remux, re-encode fallback) when videos were written with a stamped FPS different from the capture rate. Cut Video and Make Sync file read <strong>container</strong> FPS — fix files here first.</p>
+            <h2>Description</h2>
+            <p>Video metadata (frames, display/average/capture FPS, duration, resolution, codec) in a sortable table, plus container FPS retagging (Adjust real FPS). <strong>Metadata info</strong> has two tools:</p>
+            <ol>
+                <li><strong>Extract metadata</strong>: frame count, display / average / capture FPS, duration, resolution, rotation, codec and container for every video in a folder. Results open in a sortable table and are saved to a timestamped folder.</li>
+                <li><strong>Adjust real FPS</strong>: retags the container frame rate (stream-copy remux, re-encode fallback) when videos were written with a stamped FPS different from the capture rate. Cut Video and Make Sync file read the <strong>container</strong> FPS, so fix files here first.</li>
+            </ol>
         </div>
 
         <div class="feature-box">
-            <h2>Key Features</h2>
+            <h2>Extract metadata</h2>
+            <h3>GUI</h3>
+            <ol>
+                <li>Frame C &rarr; Video and Image &rarr; <strong>Metadata info</strong> &rarr; <strong>Extract metadata</strong></li>
+                <li>Select the folder with the videos (<code>.mp4 .avi .mov .mkv .m4v .webm</code>)</li>
+                <li>The <strong>Video metadata</strong> window fills in while videos are probed in the background; the main <i>vailá</i> window stays responsive.</li>
+            </ol>
+            <table>
+                <tr><th>Column</th><th>Meaning</th></tr>
+                <tr><td>Frames</td><td>Frame count; <code>~430</code> means estimated from duration &times; FPS</td></tr>
+                <tr><td>Display FPS</td><td><code>r_frame_rate</code>, e.g. <code>59.94 (60000/1001)</code></td></tr>
+                <tr><td>Avg FPS</td><td><code>avg_frame_rate</code> (total frames / duration)</td></tr>
+                <tr><td>Capture FPS</td><td>Android <code>com.android.capture.fps</code> (slow motion), <code>-</code> when absent</td></tr>
+                <tr><td>Duration</td><td><code>HH:MM:SS.mmm</code></td></tr>
+                <tr><td>Resolution / Rot</td><td>Rotation-aware size and display rotation</td></tr>
+                <tr><td>Codec / VFR</td><td>Video codec; <code>yes</code> when display and average FPS disagree</td></tr>
+            </table>
             <ul>
-                <li><strong>Scientific Precision</strong>: Frame rates and durations with 9 decimal places for research accuracy</li>
-                <li><strong>Fast Extraction</strong>: Single <code>ffprobe</code> JSON call for efficient metadata extraction</li>
-                <li><strong>Parallel Processing</strong>: Processes multiple videos concurrently for faster analysis</li>
-                <li><strong>Dual Output</strong>: Basic summary file and full JSON metadata files</li>
-                <li><strong>Adjust real FPS</strong>: Remux keeps every frame; duration becomes <code>frames / real_fps</code>; writes <code>processed_fpsfix_&lt;timestamp&gt;/</code></li>
-                <li><strong>Research Ready</strong>: High-precision values suitable for scientific analysis</li>
+                <li>Click a column header to sort (again to reverse); select a row to see all values at full precision in <strong>Details</strong>.</li>
+                <li>Yellow rows need checking (variable frame rate, estimated frame count, capture FPS different from the container). Red rows could not be read.</li>
+                <li>Buttons: <strong>Open output folder</strong>, <strong>Copy summary</strong> (tab-separated, pastes into a spreadsheet), <strong>Adjust real FPS...</strong> (selected rows, or all when none is selected), <strong>Close</strong> (or <code>Esc</code>).</li>
+            </ul>
+            <h3>CLI</h3>
+            <pre>uv run vaila/numberframes.py --dir /path/to/videos --cli
+uv run vaila/numberframes.py video1.mp4 video2.mov --cli
+uv run vaila/numberframes.py --dir /path/to/videos     # opens the results window</pre>
+            <h3>Output</h3>
+            <p><code>processed_metadata_YYYYMMDD_HHMMSS/</code> inside the video folder:</p>
+            <ul>
+                <li><code>video_metadata_basic.txt</code>: aligned summary table plus a full block per video</li>
+                <li><code>video_metadata.csv</code>: one row per video (full-precision numbers, <code>frame_count_source</code>, <code>warnings</code>, <code>error</code>)</li>
+                <li><code>video_metadata_full.json</code>: every field plus the raw ffprobe JSON (<code>_raw_json</code>)</li>
+            </ul>
+            <p>Each video also gets a <strong>Camera / Lens</strong> line (<code>camera</code> in the JSON): GoPro model, lens mode and HyperSmooth, read from the original file by <code>camera_metadata.py</code>. Re-encoded files only keep the brand. Serial numbers are not read.</p>
+            <h3>How values are obtained</h3>
+            <ul>
+                <li><strong>ffprobe</strong> (the same binary <i>vailá</i> uses for ffmpeg; <code>VAILA_FFPROBE_PATH</code> override) is the primary source. OpenCV is only used when ffprobe cannot read the file.</li>
+                <li><strong>Frame count source</strong>: <code>container</code> (<code>nb_frames</code>), <code>packets</code> (<code>ffprobe -count_packets</code>, e.g. MKV/WebM), <code>opencv</code>, or <code>estimated</code> (duration &times; FPS, shown as <code>~N</code>).</li>
+                <li><strong>FPS</strong> is never invented: when the file has no rate it is reported as <code>N/A</code>.</li>
+                <li><strong>Recommended Hz</strong> = capture FPS when present, else average FPS, else display FPS.</li>
             </ul>
         </div>
 
         <div class="functions">
             <h2>Adjust real FPS</h2>
-            <p>GUI: Frame C → <strong>Metadata info</strong> → <strong>Adjust real FPS</strong>. Enter one real FPS for the batch (<code>29.97</code> or <code>30000/1001</code>), then pick the directory.</p>
+            <p>Joined or re-muxed clips often keep a <strong>wrong stamped FPS</strong> while every frame is still at the capture rate.</p>
+            <ol>
+                <li>Frame C &rarr; <strong>Metadata info</strong> &rarr; <strong>Adjust real FPS</strong> (or the button in the metadata window)</li>
+                <li>Enter the real FPS once for the batch (<code>29.97</code> or <code>30000/1001</code>); invalid values ask again</li>
+                <li>Select the directory of videos</li>
+                <li>A progress dialog runs the batch in the background and reports successes and failures</li>
+            </ol>
             <pre>uv run vaila/numberframes.py --set-fps 29.97 --dir /path/to/videos --cli
 uv run vaila/numberframes.py --set-fps 30000/1001 video1.mp4 video2.mp4 --cli</pre>
-            <p>Output: <code>processed_fpsfix_YYYYMMDD_HHMMSS/</code> with remuxed videos and <code>fpsfix_summary.csv</code>.</p>
+            <p>Output: <code>processed_fpsfix_YYYYMMDD_HHMMSS/</code> with remuxed videos (same names) and <code>fpsfix_summary.csv</code>. Every frame is kept; duration becomes <code>nb_frames / real_fps</code>.</p>
         </div>
 
         <div class="functions">
-            <h2>🔧 Main Functions</h2>
-            <p><strong>Total functions found:</strong> 10+</p>
-            
-            <h3>Core Functions</h3>
+            <h2>Main Functions</h2>
             <ul>
-                <li><code>get_video_info()</code> - Extract comprehensive video metadata using ffprobe</li>
-                <li><code>_ffprobe_json()</code> - Single fast ffprobe call returning complete JSON</li>
-                <li><code>_to_float_fps()</code> - Convert fraction strings to precise float values</li>
-                <li><code>_extract_capture_fps()</code> - Detect Android capture FPS from metadata tags</li>
-            </ul>
-
-            <h3>Display and Output Functions</h3>
-            <ul>
-                <li><code>display_video_info()</code> - GUI table displaying all video metadata</li>
-                <li><code>save_basic_metadata_to_file()</code> - Save human-readable summary (9 decimal precision)</li>
-                <li><code>save_full_metadata_to_file()</code> - Save complete JSON metadata for each video</li>
-                <li><code>show_save_success_message()</code> - Confirmation dialog</li>
-            </ul>
-
-            <h3>Main Entry Point</h3>
-            <ul>
-                <li><code>count_frames_in_videos()</code> - Main function with directory selection and processing</li>
-            </ul>
-        </div>
-
-        <div class="feature-box">
-            <h2>📊 Metadata Extracted</h2>
-            
-            <h3>Frame Information</h3>
-            <ul>
-                <li><strong>Frame Count</strong>: Exact number of frames (from <code>nb_frames</code> or calculated)</li>
-                <li><strong>Display FPS</strong>: Frame rate for display (r_frame_rate) - 9 decimal precision</li>
-                <li><strong>Average FPS</strong>: Average frame rate (avg_frame_rate) - 9 decimal precision</li>
-                <li><strong>Capture FPS</strong>: Real capture rate for slow-motion videos (Android tags) - 9 decimal precision</li>
-                <li><strong>Recommended Sampling Hz</strong>: Best sampling rate for data analysis</li>
-            </ul>
-
-            <h3>Video Properties</h3>
-            <ul>
-                <li><strong>Resolution</strong>: Width x Height in pixels</li>
-                <li><strong>Duration</strong>: Video length in seconds (9 decimal precision)</li>
-                <li><strong>Codec</strong>: Video codec name and long name</li>
-                <li><strong>Container</strong>: Container format name and long name</li>
-            </ul>
-
-            <h3>Slow-Motion Detection</h3>
-            <ul>
-                <li>Automatically detects <code>com.android.capture.fps</code> tags</li>
-                <li>Calculates slow-motion factor (capture_fps / display_fps)</li>
-                <li>Provides recommended sampling rate for analysis</li>
+                <li><code>get_precise_video_metadata(path)</code>: one ffprobe JSON call &rarr; fps (or None), frames, size, codec, rotation</li>
+                <li><code>get_video_info(path)</code>: summary dict (<code>frame_count</code>, <code>frame_count_source</code>, <code>display_fps</code>, <code>avg_fps</code>, <code>capture_fps</code>, <code>recommended_sampling_hz</code>, <code>is_vfr</code>, ...); never raises</li>
+                <li><code>extract_videos_metadata(paths, base_dir)</code>: parallel probe + output files</li>
+                <li><code>count_frames_in_videos(directory_path, video_files, show_gui)</code>: GUI/CLI entry point</li>
+                <li><code>format_fps</code>, <code>format_duration</code>, <code>info_warnings</code>: shared formatting</li>
+                <li><code>adjust_video_fps(src, real_fps, out_path)</code> / <code>adjust_videos_fps(...)</code>: Adjust real FPS</li>
             </ul>
         </div>
 
         <div class="docstring">
-            <h2>🔬 Scientific Precision</h2>
-            
-            <h3>High-Precision Values</h3>
-            <p>All frame rates and durations are stored and displayed with <strong>9 decimal places</strong> for scientific accuracy:</p>
+            <h2>Troubleshooting</h2>
             <ul>
-                <li><strong>Display FPS</strong>: <code>59.940059940</code> (instead of rounded <code>59.940</code>)</li>
-                <li><strong>Duration</strong>: <code>253.620000000</code> seconds (instead of <code>253.62</code>)</li>
-                <li><strong>Capture FPS</strong>: <code>240.000000000</code> for slow-motion videos</li>
-            </ul>
-
-            <h3>Fraction-to-Float Conversion</h3>
-            <p>The script converts frame rate fractions (e.g., "30000/1001") to precise float values:</p>
-            <pre><code># Example: 30000/1001 = 29.97002997002997 fps
-# Preserved exactly, not rounded to 29.97</code></pre>
-
-            <h3>Frame Count Calculation</h3>
-            <ol>
-                <li><strong>Primary</strong>: Uses <code>nb_frames</code> from video stream if available</li>
-                <li><strong>Secondary</strong>: Calculates from <code>duration × avg_frame_rate</code> if <code>nb_frames</code> missing</li>
-                <li><strong>Fallback</strong>: Uses OpenCV frame count if ffprobe unavailable</li>
-            </ol>
-        </div>
-
-        <div class="feature-box">
-            <h2>📁 Output Files</h2>
-            
-            <h3>Basic Metadata File</h3>
-            <p><strong>File</strong>: <code>video_metadata_basic_TIMESTAMP.txt</code></p>
-            <p>Contains human-readable summary with high precision:</p>
-            <pre><code>File: video.mp4
-Frames: 15202
-Display_FPS: 59.940059940
-Avg_FPS: 59.940059940
-Capture_FPS: 240.000000000
-Recommended_Sampling_Hz: 240.000000000
-SlowMo_Factor: 4.003996004
-Codec: hevc - H.265 / HEVC (High Efficiency Video Coding)
-Container: mov,mp4,m4a,3gp,3g2,mj2 - QuickTime / MOV
-Resolution: 1920x1080
-Duration (s): 253.620000000</code></pre>
-
-            <h3>Full Metadata Files</h3>
-            <p><strong>Directory</strong>: <code>metadata_full_TIMESTAMP/</code></p>
-            <p>Contains complete JSON metadata for each video:</p>
-            <ul>
-                <li><code>video_name.json</code> - Full ffprobe output with all streams, format, chapters, etc.</li>
-                <li>Suitable for programmatic analysis</li>
-                <li>Includes all technical details</li>
-            </ul>
-        </div>
-
-        <div class="code-block">
-            <h2>🚀 Usage</h2>
-            
-            <h3>GUI Mode (Recommended)</h3>
-            <pre><code>from vaila.numberframes import count_frames_in_videos
-
-# Launch GUI for directory selection and analysis
-count_frames_in_videos()</code></pre>
-
-            <h3>Programmatic Usage</h3>
-            <pre><code>from vaila.numberframes import get_video_info
-from pathlib import Path
-
-# Get precise metadata for a single video
-video_path = Path("video.mp4")
-info = get_video_info(str(video_path))
-
-# Access high-precision values
-print(f"Display FPS: {info['display_fps']:.9f}")
-print(f"Capture FPS: {info['capture_fps']:.9f}" if info['capture_fps'] else "N/A")
-print(f"Duration: {info['duration']:.9f} seconds")
-print(f"Frames: {info['frame_count']}")
-print(f"Resolution: {info['resolution']}")</code></pre>
-        </div>
-
-        <div class="docstring">
-            <h2>💻 Requirements</h2>
-            <ul>
-                <li><strong>Python</strong>: 3.12.11+</li>
-                <li><strong>ffprobe</strong>: Required for metadata extraction (part of ffmpeg)</li>
-                <li><strong>Tkinter</strong>: For GUI interface (usually included with Python)</li>
-                <li><strong>rich</strong>: For enhanced console output</li>
-            </ul>
-
-            <h3>Installing ffmpeg/ffprobe</h3>
-            <ul>
-                <li><strong>Windows</strong>: Download from <a href="https://ffmpeg.org/download.html">https://ffmpeg.org/download.html</a></li>
-                <li><strong>macOS</strong>: <code>brew install ffmpeg</code></li>
-                <li><strong>Linux</strong>: <code>sudo apt-get install ffmpeg</code> (Ubuntu/Debian)</li>
-            </ul>
-        </div>
-
-        <div class="feature-box">
-            <h2>⚙️ Technical Details</h2>
-            
-            <h3>Parallel Processing</h3>
-            <ul>
-                <li>Uses <code>ThreadPoolExecutor</code> for concurrent video analysis</li>
-                <li>Default workers: <code>max(2, cpu_count())</code></li>
-                <li>Processes videos in parallel for faster batch analysis</li>
-            </ul>
-
-            <h3>Frame Rate Extraction</h3>
-            <ol>
-                <li>Extracts <code>r_frame_rate</code> (rational frame rate) as fraction string</li>
-                <li>Extracts <code>avg_frame_rate</code> (average frame rate) as fraction string</li>
-                <li>Converts fractions to float with full precision</li>
-                <li>Prefers <code>avg_frame_rate</code> if available, falls back to <code>r_frame_rate</code></li>
-            </ol>
-
-            <h3>Capture FPS Detection</h3>
-            <p>Searches for Android slow-motion tags in:</p>
-            <ul>
-                <li>Format tags: <code>com.android.capture.fps</code></li>
-                <li>Stream tags: <code>com.android.capture.fps</code></li>
-                <li>Alternative tags: <code>com.android.capturer.fps</code>, <code>com.android.slowMotion.capture.fps</code></li>
-            </ul>
-
-            <h3>Error Handling</h3>
-            <ul>
-                <li>Graceful fallback if ffprobe fails</li>
-                <li>Continues processing other videos if one fails</li>
-                <li>Detailed error messages in output files</li>
+                <li><strong>Frame count shows <code>~</code></strong>: the container has no frame index and packet counting failed; the value is duration &times; FPS.</li>
+                <li><strong>VFR = yes</strong>: variable frame rate phone footage. Use the average FPS for timing, or convert to constant frame rate before frame-based analysis.</li>
+                <li><strong>Capture FPS differs from container FPS</strong>: slow-motion clip; use <strong>Adjust real FPS</strong> if the analysis needs real time per frame.</li>
             </ul>
         </div>
 
         <div class="docstring">
-            <h2>🔬 Scientific Research Applications</h2>
-            <p>This tool is essential for research requiring precise video metadata:</p>
+            <h2>Related Tools</h2>
             <ul>
-                <li><strong>Biomechanics</strong>: Accurate frame rates for temporal analysis</li>
-                <li><strong>Motion Capture</strong>: Frame-accurate synchronization</li>
-                <li><strong>Video Analysis</strong>: Precise duration and frame count for calculations</li>
-                <li><strong>Data Validation</strong>: Verify video properties before processing</li>
-                <li><strong>Slow-Motion Analysis</strong>: Detect and account for slow-motion capture rates</li>
-            </ul>
-        </div>
-
-        <div class="feature-box">
-            <h2>📊 Example Output</h2>
-            
-            <h3>Console Output</h3>
-            <pre><code>Video info: 1920x1080, codec=hevc, container=mov,mp4,m4a,3gp,3g2,mj2, 
-display≈59.940059940 fps, avg≈59.940059940 fps, cap=240.000000000 Hz, 
-dur=253.620000000s, frames=15202</code></pre>
-
-            <h3>GUI Display</h3>
-            <p>Shows table with:</p>
-            <ul>
-                <li>Video file names</li>
-                <li>Frame counts</li>
-                <li>Display FPS (6 decimals for readability)</li>
-                <li>Capture FPS (6 decimals)</li>
-                <li>Codec and container</li>
-                <li>Resolution</li>
-                <li>Duration (6 decimals)</li>
-            </ul>
-
-            <h3>File Output</h3>
-            <p>All values saved with <strong>9 decimal precision</strong> for maximum accuracy.</p>
-        </div>
-
-        <div class="docstring">
-            <h2>📝 Notes</h2>
-            <ul>
-                <li><strong>Precision</strong>: All FPS and duration values use 9 decimal places in files</li>
-                <li><strong>GUI Display</strong>: Shows 6 decimal places for readability (full precision in files)</li>
-                <li><strong>Frame Count</strong>: Uses <code>nb_frames</code> when available, otherwise calculated</li>
-                <li><strong>Slow-Motion</strong>: Automatically detects and reports slow-motion factors</li>
-                <li><strong>Batch Processing</strong>: Processes all videos in selected directory</li>
-            </ul>
-        </div>
-
-        <div class="feature-box">
-            <h2>🐛 Troubleshooting</h2>
-            
-            <h3>ffprobe Not Found</h3>
-            <ul>
-                <li>Install ffmpeg package (includes ffprobe)</li>
-                <li>Ensure ffprobe is in system PATH</li>
-                <li>Script will show error but continue with other videos</li>
-            </ul>
-
-            <h3>Missing Frame Count</h3>
-            <ul>
-                <li>Some video formats don't include <code>nb_frames</code></li>
-                <li>Script calculates from duration × FPS</li>
-                <li>Result may differ slightly from actual frame count</li>
-            </ul>
-
-            <h3>Slow-Motion Not Detected</h3>
-            <ul>
-                <li>Only detects Android-specific tags</li>
-                <li>Other slow-motion formats may not be detected</li>
-                <li>Check full JSON metadata for other tags</li>
-            </ul>
-        </div>
-
-        <div class="docstring">
-            <h2>📚 Related Tools</h2>
-            <ul>
-                <li><strong>cutvideo.py</strong>: Cut videos with scientific precision</li>
-                <li><strong>syncvid.py</strong>: Synchronize multiple videos</li>
-                <li><strong>resize_video.py</strong>: Resize videos while preserving metadata</li>
+                <li><strong>cutvideo.py</strong>: cut videos by frame</li>
+                <li><strong>syncvid.py</strong>: synchronize multiple videos</li>
+                <li><strong>resize_video.py</strong>: resize videos while preserving metadata</li>
             </ul>
         </div>
 
         <div class="footer">
-            <p>📅 <strong>Last Updated:</strong> 25 August 2026</p>
-            <p>🔗 <strong>Part of vailá - Multimodal Toolbox</strong></p>
-            <p>🌐 <a href="https://github.com/vaila-multimodaltoolbox/vaila">GitHub Repository</a></p>
+            <p><strong>Last Updated:</strong> 23 December 2026</p>
+            <p>Part of <i>vailá</i> - Multimodal Toolbox</p>
+            <p><a href="https://github.com/vaila-multimodaltoolbox/vaila">GitHub Repository</a></p>
         </div>
     </div>
 </body>

@@ -439,7 +439,8 @@ if [[ "$RUN_SYNC" == 1 ]]; then
 
     ok ""
     ok "Done. vailá ready for target='$TARGET' with extras=[$EXTRAS]."
-    say "Run the GUI:   uv run vaila.py   (or: bash bin/run_vaila.sh)"
+    bash "$ROOT/bin/install_vaila_command.sh" || warn "could not create the 'vaila' command"
+    say "Run the GUI:   vaila   (or: bash bin/run_vaila.sh)"
     UPDATE_EXTRAS="$(echo "$EXTRAS" | tr ' ' ',')"
     if [[ -n "$UPDATE_EXTRAS" ]]; then
         say "Update safely: bash bin/setup_pyproject.sh --target=$TARGET --extras=$UPDATE_EXTRAS --upgrade --yes"

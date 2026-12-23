@@ -2,7 +2,7 @@
 
 **App version (GUI/CLI banner):** 0.4.19 (see `vaila.py`). **Package version:** 0.4.19 (`[project].version` in `pyproject.toml`). **Python:** 3.12.x (pinned in-repo for `uv`).
 
-**Last updated:** 2026-12-17
+**Last updated:** 2026-12-23
 
 <p align="center">
   <img src="docs/images/vaila.png" alt="vailá Logo" width="300"/>
@@ -45,11 +45,13 @@ stage can be inspected, corrected and run again.
 git clone https://github.com/vaila-multimodaltoolbox/vaila.git
 cd vaila
 uv sync            # CPU and macOS; NVIDIA GPU: uv sync --no-group cpu --group cuda
-uv run vaila.py    # NVIDIA GPU: uv run --no-sync vaila.py
+bash bin/install_vaila_command.sh   # once; Windows: pwsh bin/install_vaila_command.ps1
+vaila
 ```
 
 The installers in [Install Now](#-install-now-one-line) do the same and also create shortcuts.
-On an NVIDIA machine, add `--no-sync` to every `uv run` below so the CUDA wheels are kept.
+`vaila` runs the Python of `.venv` directly, so it never re-syncs the environment. For the
+`uv run` examples below, NVIDIA machines need `--no-sync` (or `export UV_NO_SYNC=1`) to keep the CUDA wheels.
 
 ### Reproduce the examples
 
@@ -762,12 +764,12 @@ The installation script automatically:
 
 ### 4. **Launching _vailá_**
 
-See [Running _vailá_ — GUI and CLI](#running-vailá--gui-and-cli) below (Desktop/Start Menu shortcut, Windows Terminal profile, or `uv run vaila.py`).
+See [Running _vailá_ — GUI and CLI](#running-vailá--gui-and-cli) below (Desktop/Start Menu shortcut, Windows Terminal profile, or the `vaila` command).
 
 ### 5. **Environment Activation**
 
-The launchers above (shortcuts, `run_vaila.bat`/`run_vaila.ps1`, `uv run vaila.py`) never
-need the `.venv` activated — `uv run` finds it automatically. If you want a `.venv`-activated
+The launchers above (shortcuts, `run_vaila.bat`/`run_vaila.ps1`, the `vaila` command) never
+need the `.venv` activated — they use it automatically. If you want a `.venv`-activated
 shell instead (e.g. to run other `uv`/`python`/`ruff` commands directly), open a terminal in
 the project root and run the command for your shell:
 
@@ -903,13 +905,18 @@ uv sync
 # Or, on an NVIDIA GPU (CUDA 13.0 + TensorRT, driver 580 or newer; use --group cuda129 with older drivers):
 # uv sync --no-group cpu --group cuda
 
-# Run vailá
-uv run vaila.py
-# On an NVIDIA machine, skip the auto-sync so the CUDA wheels survive:
-# uv run --no-sync vaila.py      (or: bash bin/run_vaila.sh)
+# Create the `vaila` command once (the installers and bin/setup_pyproject.* already do it)
+bash bin/install_vaila_command.sh     # Windows: pwsh bin/install_vaila_command.ps1
+
+# Run vailá from any folder
+vaila                                 # or: bash bin/run_vaila.sh
+
+# Run a single module: activate the venv, then use python
+source .venv/bin/activate             # Windows: .venv\Scripts\Activate.ps1
+python vaila/sam3dinov3.py --help
 ```
 
-**Note:** there is nothing to copy or configure beforehand — pass `--no-group cpu --group cuda` to `uv sync` on an NVIDIA machine and plain `uv sync` everywhere else. After that, run with `uv run --no-sync` (or `export UV_NO_SYNC=1`) on CUDA machines: a bare `uv run` re-syncs the default `cpu` group and would undo the CUDA install.
+**Note:** there is nothing to copy or configure beforehand — pass `--no-group cpu --group cuda` to `uv sync` on an NVIDIA machine and plain `uv sync` everywhere else. After that, start vailá with `vaila`, which never syncs. If you use `uv run` on CUDA machines, add `--no-sync` (or `export UV_NO_SYNC=1`): a bare `uv run` re-syncs the default `cpu` group and would undo the CUDA install.
 
 ---
 
@@ -988,24 +995,15 @@ The installation script automatically:
 ### GUI (recommended)
 
 ```bash
-cd path/to/vaila
-uv run vaila.py
+vaila            # from any folder; never re-syncs the environment
 ```
 
-Or, shorter, from a repo checkout (portable — works via `uv` regardless of `PATH`):
+The installers and `bin/setup_pyproject.*` create this command. In a fresh `git clone` without
+them, run `bash bin/install_vaila_command.sh` (Windows: `pwsh bin/install_vaila_command.ps1`) once.
 
-```bash
-uv run vaila           # GUI, same as `uv run vaila.py`
-uv run vaila-cli        # terminal/CLI menu, same as `uv run vaila.py --cli`
-```
-
-These are `[project.scripts]` console-script entry points, not shell aliases — they
-work the same on Linux/macOS/Windows because `uv`/hatchling compile them into
-`.venv/bin/` (`.venv/Scripts/` on Windows) at `uv sync` time. Typing bare `vaila` /
-`vaila-cli` without the `uv run` prefix only works once that `.venv/bin` (or
-`.venv/Scripts`) directory is itself on your shell's `PATH` — not automatic after
-`uv sync`. Either way, they only work from a cloned repo checkout (they locate and
-launch the sibling `vaila.py`), never from a standalone package install elsewhere.
+From a repo checkout, `uv run vaila` (GUI) and `uv run vaila-cli` (terminal menu) also work.
+They are `[project.scripts]` entry points and go through `uv`, so on an NVIDIA machine add
+`--no-sync` (or `export UV_NO_SYNC=1`), or the CUDA wheels are replaced by the CPU ones.
 
 Or, without typing that:
 
@@ -1024,6 +1022,10 @@ Most `vaila/*.py` modules also run standalone from the command line, e.g.:
 ```bash
 uv run vaila/vaila_sam.py -i video.mp4 -o out/ -t person
 uv run vaila/sam3dinov3.py -i video.mp4 -o out/ --focal-px 1400
+# Lens distortion: camera presets or straight lines; see vaila/help/lens_distortion.md
+uv run vaila/lens_distortion.py
+# 3D in metres on the laboratory floor (Z-up `_lab` files); see vaila/help/sam3dinov3.md
+uv run vaila/sam3dinov3.py -i video.mp4 -o out/ --calib-dir floor/
 uv run vaila/interp_smooth_split.py -i /path/to/csv_dir -c smooth_config.toml
 ```
 

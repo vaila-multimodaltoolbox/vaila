@@ -5,7 +5,7 @@ Authors: Paulo Santiago, Sergio Barroso, Felipe Dias, Lennin Abrão
 Email: paulosantiago@usp.br
 GitHub: https://github.com/vaila-multimodaltoolbox/vaila
 Creation Date: 17 December 2026
-Update Date: 17 December 2026
+Update Date: 23 December 2026
 Version: 0.4.19
 
 Description:
@@ -44,7 +44,7 @@ except ImportError:
     import monocular_dlt_align as _mda  # ty: ignore[unresolved-import]
 
 CALIB_DIR_NAME = "calib"
-_BODY_MARKERS_RE = re.compile(r"_id_\d+_.*markers|mhr70|keypoints", re.IGNORECASE)
+_BODY_MARKERS_RE = re.compile(r"_id_\d+_.*markers|mhr70|keypoints|targets_pixel", re.IGNORECASE)
 
 
 @dataclass

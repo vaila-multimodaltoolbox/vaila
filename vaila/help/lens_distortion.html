@@ -1,0 +1,67 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>lens_distortion</title>
+<style>body{font-family:system-ui,sans-serif;max-width:860px;margin:2em auto;padding:0 1em;line-height:1.5}pre{background:#f4f4f4;padding:.8em;overflow-x:auto}table{border-collapse:collapse}td,th{border:1px solid #ccc;padding:4px 8px}</style>
+</head>
+<body>
+<h1>lens_distortion</h1>
+<h2>Module Information</h2>
+<ul>
+<li><strong>Category:</strong> Tools</li>
+<li><strong>File:</strong> <code>vaila/lens_distortion.py</code></li>
+<li><strong>Version:</strong> 0.4.19</li>
+<li><strong>Updated:</strong> 2026-12-23</li>
+<li><strong>GUI Interface:</strong> Yes</li>
+</ul>
+<h2>What it does</h2>
+<p><i>vailá</i> estimates the lens distortion from lines that are straight in the real world, then removes it from videos or from pixel coordinates. No chessboard is needed. Window: <strong>Frame C &gt; Distort &gt; Interactive Distortion Correction</strong>.</p>
+<h2>Camera presets (GoPro HERO9, HERO10, HERO11 Black)</h2>
+<p>Measured fisheye profiles in <code>vaila/models/camlens</code> (Wide, Linear, Narrow where available, SuperView). <strong>Use a preset when you know the camera and lens mode</strong>; lines are then only a check and a fine adjustment.</p>
+<ul>
+<li>In the window: an original GoPro file preselects the preset; press <strong>Use preset</strong>. The sliders become <strong>zoom</strong> and <strong>focal scale</strong>, and <strong>FIT</strong> adjusts only the focal scale (and the centre with 4 or more lines).</li>
+<li>Re-encoded or edited videos lose the camera metadata: choose the preset in the list.</li>
+<li>HyperSmooth and digital zoom crop the image: check one straight line and use <strong>FIT</strong>.</li>
+</ul>
+<pre><code>
+python vaila/lens_distortion.py presets
+python vaila/lens_distortion.py detect -i GX010497.MP4
+python vaila/lens_distortion.py video -i video.mp4 --preset gopro_hero10_superview
+python vaila/lens_distortion.py csv -i points.csv --preset auto --video GX010497.MP4
+python vaila/lens_distortion.py fit -i video.mp4 --preset gopro_hero10_superview --lines lines.json -o lens.toml
+</code></pre>
+<p>With a preset the focal length is measured (by the profile authors), so <code>_intrinsics.toml</code> of the corrected video is a usable estimate for <code>sam3dinov3 --intrinsics-toml</code>.</p>
+<h2>Field of view and zoom</h2>
+<p>The corrected frame is a pinhole image, so a wide lens loses the corners. <code>--zoom</code> below 1 keeps more of the scene (black borders appear); above 1 crops more. <strong>Use the same value for video and CSV</strong>: the video command writes <code>&lt;video&gt;_lens_used.toml</code>; pass that file to <code>csv -p</code>. In a batch, a file that fails is listed at the end and the others are still processed.</p>
+<h2>Steps in the window (without a preset)</h2>
+<p>1. <strong>Open video/image</strong>. Optional: <strong>Median background</strong> removes moving people (static camera only).</p>
+<p>2. Click 5 or more points along one line that is straight in reality (on the original or the corrected view), then press Enter, right click or <strong>Finish line</strong>. The dashed line is the straight reference. <strong>Reset</strong> returns to the state right after opening the video. Repeat for several lines, <strong>long and near the image borders</strong>, in different directions.</p>
+<p>3. <strong>FIT</strong>. Each line shows its error before and after. A line that stays high is curved in reality, or was clicked wrong: delete it and fit again.</p>
+<p>4. Check <strong>Show corrected</strong>. Move <strong>k1</strong>/<strong>k2</strong> to fine tune.</p>
+<p>5. <strong>Save lens</strong>, then <strong>Correct video</strong>, <strong>Correct folder</strong> or <strong>Correct CSV</strong>.</p>
+<p><strong>Auto-detect lines</strong> proposes long edges (green = used, grey = ignored; Ctrl+click to switch). It is a guess: painted arcs can be taken for bent lines, and on some videos it under-corrects. Check it against one long line that you know is straight.</p>
+<h2>CLI</h2>
+<pre><code>
+python vaila/lens_distortion.py                          # window
+python vaila/lens_distortion.py fit -i video.mp4 --lines lens_lines.json -o lens.toml
+python vaila/lens_distortion.py fit -i video.mp4 --auto -o lens.toml
+python vaila/lens_distortion.py video -i video_or_folder -p lens.toml -o out/
+python vaila/lens_distortion.py csv -i file_or_folder -p lens.toml --video video.mp4
+</code></pre>
+<p><code>fit</code> also writes <code>&lt;name&gt;_lines.json</code> and <code>&lt;name&gt;_preview.jpg</code> (lines used, corrected frame). Options: <code>--model k1|k1k2</code>, <code>--focal</code>, <code>--center</code>.</p>
+<h2>Limits</h2>
+<ul>
+<li>Without a preset, the focal length cannot be measured from lines; it is assumed (half the image width). <strong>Do not use such a file as a camera calibration for 3D</strong> (for example <code>sam3dinov3 --intrinsics-toml</code>). For that use Chessboard Calib.</li>
+<li>A radial fit from lines cannot describe in-camera processing such as "SuperView": use the preset. If no lens makes all true lines straight, calibrate with a chessboard in the same camera mode.</li>
+</ul>
+<h2>Click floor points after correcting</h2>
+<p>Pixels and video must be in the same space. Either correct the video, run the tracking on the corrected video and click the floor points on it; or click and track on the original video and correct <strong>all</strong> the CSV files with the same lens.</p>
+<h2>Outputs</h2>
+<ul>
+<li><code>&lt;video&gt;_undistorted.mp4</code>: same frame count, frame rate and audio.</li>
+<li><code>&lt;video&gt;_undistorted_intrinsics.toml</code>: camera of the corrected video (no distortion).</li>
+<li><code>&lt;file&gt;_undistorted.csv</code>: every <code>&lt;name&gt;_x</code> / <code>&lt;name&gt;_y</code> pair corrected; other columns unchanged; <code>0,0</code> and empty points left as they are.</li>
+</ul>
+</body>
+</html>

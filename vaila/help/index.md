@@ -8,7 +8,7 @@
 
 [Project documentation](../../docs/index.md) · [GitHub](https://github.com/vaila-multimodaltoolbox/vaila) · [README](../../README.md)
 
-**Documented topics:** 153 | **Categories:** 7 | **Generated on:** 17/12/2026 (v0.4.19)
+**Documented topics:** 154 | **Categories:** 7 | **Generated on:** 23/12/2026 (v0.4.19)
 
 This page lists every help topic under `vaila/help/` with links to HTML and Markdown.
 
@@ -179,7 +179,7 @@ This page lists every help topic under `vaila/help/` with links to HTML and Mark
 - **yolo_depth3d** — Monocular 3D from one video in vailá: 2D keypoints, the metric depth map of the
   - [HTML](yolo_depth3d.html) · [Markdown](yolo_depth3d.md)
 
-## Tools (49)
+## Tools (50)
 
 - **ai_tracker_models** — This guide explains where the AI Track network of vailá is kept, how it is saved, and how to move it, retrain it, send it to Hugging Face and download it on...
   - [HTML](ai_tracker_models.html) · [Markdown](ai_tracker_models.md)
@@ -221,6 +221,8 @@ This page lists every help topic under `vaila/help/` with links to HTML and Mark
   - [HTML](getpixelvideo_pt.html) · [Markdown](getpixelvideo_pt.md)
 - **grf_gait** — Gait Data Analysis Toolkit - grf_gait.py
   - [HTML](grf_gait.html) · [Markdown](grf_gait.md)
+- **lens_distortion** — Camera presets (GoPro HERO9, HERO10, HERO11 Black)
+  - [HTML](lens_distortion.html) · [Markdown](lens_distortion.md)
 - **load_vicon_csv_split_batch** — Split first-level VICON Nexus CSV files into device CSVs. The existing converter cleans and merges headers, adds the source file creation Timestamp and prese...
   - [HTML](load_vicon_csv_split_batch.html) · [Markdown](load_vicon_csv_split_batch.md)
 - **manual_video_cuts** — GUI: Frame C → Make Sync file → Manual cuts side by side (M)
@@ -231,7 +233,7 @@ This page lists every help topic under `vaila/help/` with links to HTML and Mark
   - [HTML](mergestack.html) · [Markdown](mergestack.md)
 - **mkvis3d** — Location: /home/preto/data/mkvis3d/mkvis3d.py
   - [HTML](mkvis3d.html) · [Markdown](mkvis3d.md)
-- **numberframes** — This script provides scientific-grade video metadata extraction with high precision for research applications. It analyzes video files within a selected dire...
+- **numberframes** — Video metadata (frames, display/average/capture FPS, duration, resolution, codec) in a sortable table, plus container FPS retagging (Adjust real FPS). Metada...
   - [HTML](numberframes.html) · [Markdown](numberframes.md)
 - **numstepsmp** — Opens a dialog to select a CSV file of foot coordinates and calculates the number of steps based on foot position using MediaPipe data. Includes Butterworth...
   - [HTML](numstepsmp.html) · [Markdown](numstepsmp.md)
@@ -259,15 +261,15 @@ This page lists every help topic under `vaila/help/` with links to HTML and Mark
   - [HTML](transcribe_pdfs.html) · [Markdown](transcribe_pdfs.md)
 - **usound_biomec1** — Module to analyze ultrasound images with manual thickness measurements and
   - [HTML](usound_biomec1.html) · [Markdown](usound_biomec1.md)
-- **vaila_datdistort** — This tool applies lens distortion correction to 2D coordinates from DAT/CSV files using the same camera calibration parameters as vaila_lensdistortvideo.py....
+- **vaila_datdistort** — Removes lens distortion from pixel coordinates (CSV/DAT with <name>_x, <name>_y columns, for example from getpixelvideo). The points land on the same pixels...
   - [HTML](vaila_datdistort.html) · [Markdown](vaila_datdistort.md)
-- **vaila_distortvideo_gui** — This script processes videos applying lens distortion correction based on
+- **vaila_distortvideo_gui** — Opens the lens distortion window of _vailá_. See lens_distortion.md for the steps, the automatic line detection and the limits.
   - [HTML](vaila_distortvideo_gui.html) · [Markdown](vaila_distortvideo_gui.md)
 - **vaila_env** — GUI: Bottom Toolbar → imagination! (or Help menu)
   - [HTML](vaila_env.html) · [Markdown](vaila_env.md)
 - **vaila_iaudiovid** — Video Audio Processing Tool - vaila_iaudiovid.py
   - [HTML](vaila_iaudiovid.html) · [Markdown](vaila_iaudiovid.md)
-- **vaila_lensdistortvideo** — Camera Calibration Parameters and Their Meanings
+- **vaila_lensdistortvideo** — Removes lens distortion from every video of a folder with one lens TOML (from lens_distortion.py or Chessboard Calib). Frame count, frame rate and audio are...
   - [HTML](vaila_lensdistortvideo.html) · [Markdown](vaila_lensdistortvideo.md)
 - **vaila_stroboscopic** — This tool generates stroboscopic (chronophotography) images and videos from biomechanical and sports video recordings. It supports four distinct modes:
   - [HTML](vaila_stroboscopic.html) · [Markdown](vaila_stroboscopic.md)

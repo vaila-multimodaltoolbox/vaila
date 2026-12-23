@@ -4,7 +4,7 @@
 
 - **Category:** Markerless 3D / Meta (Facebook)
 - **Version:** 0.4.19
-- **Updated:** 2026-12-17
+- **Updated:** 2026-12-23
 - **GUI:** Frame B → **Markerless 3D** → **SAM3+DINOv3 3D**
 - **CLI:** Yes
 - **Identity lock (default):** the people picked on the first valid frame (up to `--max-persons`) are kept to the end of the video; if SAM re-assigns a new id to the same person it is bridged by bbox proximity, and another person is never adopted.
@@ -85,6 +85,150 @@ the output parent, the SAM 3 text prompt, and the 3D options. Pressing **Run**
 prints the equivalent CLI to the terminal (prefix `>>`) and then launches exactly
 that command in an isolated GPU subprocess — so any GUI run is reproducible from
 the shell.
+
+## Target mode: follow one person and one ball
+
+Instead of lifting everyone, choose the targets on one frame. Only they are tracked
+and only that person goes to SAM 3D Body.
+
+```bash
+# 1. Numbered detections on the first frame: targets_preview.png / .json
+uv run --no-sync python -u vaila/sam3dinov3.py -i clip.mp4 -o out --preview-targets
+
+# 2. Follow person P24 and ball B5
+uv run --no-sync python -u vaila/sam3dinov3.py -i clip.mp4 -o out \
+  --targets out/targets_preview.json --person-id 24 --ball-id 5
+```
+
+In the GUI: **Preview…**, type the Person ID and Ball ID, then **Run**. When the ball was
+not detected, drag a rectangle around it on the preview image (CLI: `--ball-box x1 y1 x2 y2`).
+
+How it works: the SAM 3 *tracker* (no per-frame detector) follows the chosen boxes; a
+YOLO26 pass on a crop around each target checks it. Where the detector contradicts the
+tracker, the path is rebuilt from detections; other balls and players are excluded.
+
+| Status | Meaning | Measured? |
+| --- | --- | --- |
+| `tracked` | tracker confirmed by the detector | yes |
+| `unverified` | tracker only (detector silent) | yes, check it |
+| `reacquired` | tracker was wrong or empty; detector position | yes |
+| `predicted` | interpolated, only in `pred_cx`/`pred_cy` | no |
+| `lost` | nothing | no |
+
+The chosen person is written as **ID 1** everywhere (tracks, 3D, overlay; e.g.
+`sam3dinov3_visualize.py --id 1`). The preview number (P24) stays in the folder name and
+in `source_ids` of the summary. An earlier ID-mode run is processed again in the same folder. An earlier region run is not
+resumed: a new `_R…` folder is created, the old one is left as it was, and hand edits of
+`chosen` must be repeated.
+
+Outputs, in `<video>_P<id>_B<id>/`:
+
+- `<video>_person_tracks.csv`, `<video>_ball_tracks.csv`: status, box, centre and bottom point per frame.
+- `<video>_targets_pixel.csv`: `frame,p1_x,p1_y,p2_x,p2_y,p3_x,p3_y` for DLT2D / `rec2d`:
+  p1 = person ground contact (lowest foot keypoints), p2 = ball bottom, p3 = ball centre.
+
+Limits:
+
+- DLT2D is valid only on the calibrated plane: a ball in the air, or a foot off the floor, is biased.
+- The ball has no 3D. A ball hidden by the foot is left empty (`predicted`).
+- Check the overlay: an `unverified` frame can still be wrong.
+- IDs belong to one video, so folders and `--recursive` are rejected here (use regions, below).
+- Needs `vaila/models/yolo26x.pt` (or `yolo26m`/`yolo26n`) for the check; without it nothing is verified.
+
+## Batch by initial region (no IDs to type)
+
+When every video starts with the athlete and the objects in roughly the same places,
+describe those places once and process a whole folder. `regions.toml` uses
+**fractions of the frame** (0-1: `x1, y1, x2, y2`), so it also works across resolutions.
+It assumes a similar camera position and framing in all videos.
+
+Each line is one object: the name is the SAM 3 text prompt (English). `person` is
+required; `ball` is the sports ball; any other name (`cone`, `"traffic cone"`, `chair`)
+also works. Objects that start together can share the same box. One target per name.
+
+```toml
+[regions]
+person = [0.75, 0.45, 0.95, 0.72]   # the feet must be inside
+ball   = [0.75, 0.45, 0.95, 0.72]   # optional; the centre must be inside
+cone   = [0.75, 0.45, 0.95, 0.72]   # optional
+
+[search]
+max_seconds = 2.0                    # if something is missing, look at later frames
+step_seconds = 0.25
+```
+
+```bash
+# 1. choose only, then look at <run>/selection/<video>/targets_preview.png
+python vaila/sam3dinov3.py -i videos/ -o out --regions regions.toml --select-only
+# 2. process (same -o: reuses the run folder and the choices you checked)
+python vaila/sam3dinov3.py -i videos/ -o out --regions regions.toml
+```
+
+In the window: **Draw regions…** (first frame of the first video), drag a box, tick
+*Person* / *Ball* and type any other names, **Add box**; repeat for objects elsewhere,
+**Save regions**, **Check selection**, then **Run**.
+
+**Which one is chosen.** With several candidates inside a region, the score is 60 %
+box size (relative to the largest) and 40 % closeness to the region centre. An object
+whose box is the same as the person's is judged by closeness to the **person's feet**.
+`selection/selection_report.csv` lists each video:
+
+| status | meaning |
+|---|---|
+| `ok` | one candidate per region |
+| `ambiguous_<name>` | more than one candidate: **check the PNG** |
+| `no_<name>` | that object was not found; the run goes on without it |
+| `no_person` | video skipped (listed under `skipped` in the batch summary) |
+
+A tight region matters: if the athlete has already left it, whoever is inside is
+followed. `no_ball` together with `ambiguous_person` is a good sign to check.
+To correct a choice, edit `"chosen"` in `selection/<video>/targets_preview.json`
+(numbers are those of the PNG labels) and run again with the same `-o`.
+Changing `regions.toml` selects again. Outputs go to `<video>_R<code of the regions>/`.
+
+`--regions` cannot be combined with `--targets`, `--person-id`, `--ball-id`,
+`--person-box`, `--ball-box`, `--preview-targets`, `--sam-results` or `--sam-frame`
+(later frames are covered by `[search]`).
+
+**Other objects.** Outputs are `<video>_<name>_tracks.csv`, one box per name on the
+overlay, and two more points each in `_targets_pixel.csv` after the fixed p1-p3
+(p4 = bottom, p5 = centre of the first extra object, and so on; see `pixel_points` in the
+summary). The YOLO26 check only knows COCO classes: for any other object (such as `cone`)
+the SAM 3 track is **not verified** (`unverified`) and drift is not detected. In ID mode
+use `--object-id NAME=N` with a preview JSON made by the region selection.
+
+## Laboratory frame in metres (`_lab` files)
+
+`<video>_id_NN_mhr70_rec3d.csv` is in the **camera frame** (metres; X right, **Y down**,
+Z away from the camera). Each run also writes, without changing it:
+`..._mhr70_rec3d_lab.csv`, `.3d`, `..._lab_m.c3d` and `<video>_lab_info.json`
+(read its `mode`).
+
+| mode | what you get |
+|---|---|
+| `calibrated` | floor frame of your `.ref2d` control points, Z up, camera tilt corrected |
+| `approximate` | only rotated (X right, Y forward, Z up), XY centred, floor at Z=0. **Tilt and depth are not corrected: do not use absolute positions or distances** |
+
+Calibrate with the floor DLT2D (at least 4 floor points measured in metres; see
+`vaila/help/monocular_planar_align.md`). The same folder serves every video of a fixed camera.
+
+```bash
+# new run or batch
+python vaila/sam3dinov3.py -i videos/ -o out --regions regions.toml --calib-dir floor/
+# a run you already have (no reprocessing)
+python vaila/sam3dinov3_lab.py --run-dir processed_sam3dinov3_.../ --calib-dir floor/
+```
+
+`floor/` holds `floor.ref2d` plus the clicked pixels of the same points (or a `.dlt2d` and
+its `.ref2d`). Also: `--dlt2d`, `--ref2d`, `--calib-pixels`, `--subject-height-m`, `--no-lab`.
+In the window: **Floor calibration folder (DLT2D)**.
+
+- The axes and origin are those of the `.ref2d`: number the points so that X and Y are
+  right-handed seen from above (X, then Y counter-clockwise). If the body comes out upside
+  down the run falls back to `approximate` and says why.
+- Body size comes from the network unless `--subject-height-m` is given.
+- Lens distortion is not corrected: with a wide-angle camera, undistort the video first.
+- Open `_lab` files in mkvis3d **without** *Convert Monocular* (they are already Z-up).
 
 ## CLI
 

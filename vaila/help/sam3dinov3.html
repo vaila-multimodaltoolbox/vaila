@@ -23,7 +23,7 @@
 <body><div class="container">
   <h1>SAM3+DINOv3 3D (<code>sam3dinov3.py</code>)</h1>
   <div class="info">
-    <strong>Version:</strong> 0.4.19 &nbsp;|&nbsp; <strong>Updated:</strong> 2026-12-17<br>
+    <strong>Version:</strong> 0.4.19 &nbsp;|&nbsp; <strong>Updated:</strong> 2026-12-23<br>
     <strong>Category:</strong> Markerless 3D / Meta (Facebook)<br>
     <strong>GUI:</strong> Frame B → Markerless 3D → <strong>SAM3+DINOv3 3D</strong><br>
     <strong>Runtime:</strong> NVIDIA CUDA required; SAM 3 and SAM 3D Body optional stacks.
@@ -95,6 +95,124 @@ bash bin/setup_fifa_sam3d.sh</pre>
   Pressing <strong>Run</strong> prints the equivalent CLI to the terminal (prefix
   <code>&gt;&gt;</code>) and then launches exactly that command in an isolated GPU
   subprocess — so any GUI run is reproducible from the shell.</p>
+
+  <h2>Target mode: follow one person and one ball</h2>
+  <p>Instead of lifting everyone, choose the targets on one frame. Only they are tracked and only
+  that person goes to SAM 3D Body.</p>
+  <pre><code># 1. Numbered detections on the first frame: targets_preview.png / .json
+uv run --no-sync python -u vaila/sam3dinov3.py -i clip.mp4 -o out --preview-targets
+
+# 2. Follow person P24 and ball B5
+uv run --no-sync python -u vaila/sam3dinov3.py -i clip.mp4 -o out \
+  --targets out/targets_preview.json --person-id 24 --ball-id 5</code></pre>
+  <p>In the GUI: <strong>Preview…</strong>, type the Person ID and Ball ID, then <strong>Run</strong>.
+  When the ball was not detected, drag a rectangle around it on the preview image
+  (CLI: <code>--ball-box x1 y1 x2 y2</code>).</p>
+  <p>The SAM 3 tracker follows the chosen boxes; a YOLO26 pass on a crop around each target checks
+  it. Where the detector contradicts the tracker, the path is rebuilt from detections; other balls
+  and players are excluded.</p>
+  <ul>
+    <li><code>tracked</code>: tracker confirmed by the detector.</li>
+    <li><code>unverified</code>: tracker only; measured, but check it.</li>
+    <li><code>reacquired</code>: tracker was wrong or empty; detector position.</li>
+    <li><code>predicted</code>: interpolated, only in <code>pred_cx</code>/<code>pred_cy</code>; not a measurement.</li>
+    <li><code>lost</code>: nothing.</li>
+  </ul>
+  <p>Outputs, in <code>&lt;video&gt;_P&lt;id&gt;_B&lt;id&gt;/</code>:
+  <code>&lt;video&gt;_person_tracks.csv</code>, <code>&lt;video&gt;_ball_tracks.csv</code> and
+  <code>&lt;video&gt;_targets_pixel.csv</code> (<code>frame,p1_x,p1_y,p2_x,p2_y,p3_x,p3_y</code> for
+  DLT2D: p1 person ground contact, p2 ball bottom, p3 ball centre).</p>
+  <p>Limits: DLT2D is valid only on the calibrated plane; the ball has no 3D; a ball hidden by the
+  foot is left empty; check the overlay; one video per run; a <code>yolo26*.pt</code> under
+  <code>vaila/models</code> is needed for the verification.</p>
+
+  <p>The chosen person is written as <strong>ID 1</strong> everywhere (tracks, 3D, overlay; e.g.
+  <code>sam3dinov3_visualize.py --id 1</code>). The preview number (P24) stays in the folder name and in
+  <code>source_ids</code> of the summary. An earlier ID-mode run is processed again in the same folder. An earlier region run is not
+resumed: a new <code>_R…</code> folder is created, the old one is left as it was, and hand edits of
+<code>chosen</code> must be repeated.</p>
+
+  <h2>Batch by initial region (no IDs to type)</h2>
+  <p>When every video starts with the athlete and the objects in roughly the same places, describe
+  those places once and process a whole folder. <code>regions.toml</code> uses <strong>fractions of the
+  frame</strong> (0-1: <code>x1, y1, x2, y2</code>), so it also works across resolutions. It assumes a
+  similar camera position and framing in all videos.</p>
+  <p>Each line is one object: the name is the SAM 3 text prompt (English). <code>person</code> is
+  required; <code>ball</code> is the sports ball; any other name (<code>cone</code>,
+  <code>"traffic cone"</code>, <code>chair</code>) also works. Objects that start together can share the
+  same box. One target per name.</p>
+  <pre><code>[regions]
+person = [0.75, 0.45, 0.95, 0.72]   # the feet must be inside
+ball   = [0.75, 0.45, 0.95, 0.72]   # optional; the centre must be inside
+cone   = [0.75, 0.45, 0.95, 0.72]   # optional
+
+[search]
+max_seconds = 2.0                    # if something is missing, look at later frames
+step_seconds = 0.25</code></pre>
+  <pre><code># 1. choose only, then look at &lt;run&gt;/selection/&lt;video&gt;/targets_preview.png
+python vaila/sam3dinov3.py -i videos/ -o out --regions regions.toml --select-only
+# 2. process (same -o: reuses the run folder and the choices you checked)
+python vaila/sam3dinov3.py -i videos/ -o out --regions regions.toml</code></pre>
+  <p>In the window: <strong>Draw regions…</strong> (first frame of the first video), drag a box, tick
+  <em>Person</em> / <em>Ball</em> and type any other names, <strong>Add box</strong>; repeat for objects
+  elsewhere, <strong>Save regions</strong>, <strong>Check selection</strong>, then <strong>Run</strong>.</p>
+  <p><strong>Which one is chosen.</strong> With several candidates inside a region, the score is 60&nbsp;%
+  box size (relative to the largest) and 40&nbsp;% closeness to the region centre. An object whose box is
+  the same as the person's is judged by closeness to the <strong>person's feet</strong>.
+  <code>selection/selection_report.csv</code> lists each video:</p>
+  <table>
+    <tr><th>status</th><th>meaning</th></tr>
+    <tr><td><code>ok</code></td><td>one candidate per region</td></tr>
+    <tr><td><code>ambiguous_&lt;name&gt;</code></td><td>more than one candidate: <strong>check the PNG</strong></td></tr>
+    <tr><td><code>no_&lt;name&gt;</code></td><td>that object was not found; the run goes on without it</td></tr>
+    <tr><td><code>no_person</code></td><td>video skipped (listed under <code>skipped</code> in the batch summary)</td></tr>
+  </table>
+  <p>A tight region matters: if the athlete has already left it, whoever is inside is followed.
+  <code>no_ball</code> together with <code>ambiguous_person</code> is a good sign to check. To correct a
+  choice, edit <code>"chosen"</code> in <code>selection/&lt;video&gt;/targets_preview.json</code> (numbers
+  are those of the PNG labels) and run again with the same <code>-o</code>.
+  Changing <code>regions.toml</code> selects again. Outputs go to
+  <code>&lt;video&gt;_R&lt;code of the regions&gt;/</code>.</p>
+  <p><code>--regions</code> cannot be combined with <code>--targets</code>, <code>--person-id</code>,
+  <code>--ball-id</code>, <code>--person-box</code>, <code>--ball-box</code>,
+  <code>--preview-targets</code>, <code>--sam-results</code> or <code>--sam-frame</code> (later frames
+  are covered by <code>[search]</code>).</p>
+
+  <p><strong>Other objects.</strong> Outputs are <code>&lt;video&gt;_&lt;name&gt;_tracks.csv</code>, one box per
+  name on the overlay, and two more points each in <code>_targets_pixel.csv</code> after the fixed p1-p3
+  (p4 = bottom, p5 = centre of the first extra object, and so on; see <code>pixel_points</code> in the
+  summary). The YOLO26 check only knows COCO classes: for any other object (such as <code>cone</code>) the
+  SAM&nbsp;3 track is <strong>not verified</strong> (<code>unverified</code>) and drift is not detected. In
+  ID mode use <code>--object-id NAME=N</code> with a preview JSON made by the region selection.</p>
+
+  <h2>Laboratory frame in metres (<code>_lab</code> files)</h2>
+  <p><code>&lt;video&gt;_id_NN_mhr70_rec3d.csv</code> is in the <strong>camera frame</strong> (metres; X
+  right, <strong>Y down</strong>, Z away from the camera). Each run also writes, without changing it:
+  <code>..._mhr70_rec3d_lab.csv</code>, <code>.3d</code>, <code>..._lab_m.c3d</code> and
+  <code>&lt;video&gt;_lab_info.json</code> (read its <code>mode</code>).</p>
+  <table>
+    <tr><th>mode</th><th>what you get</th></tr>
+    <tr><td><code>calibrated</code></td><td>floor frame of your <code>.ref2d</code> control points, Z up, camera tilt corrected</td></tr>
+    <tr><td><code>approximate</code></td><td>only rotated (X right, Y forward, Z up), XY centred, floor at Z=0. <strong>Tilt and depth are not corrected: do not use absolute positions or distances</strong></td></tr>
+  </table>
+  <p>Calibrate with the floor DLT2D (at least 4 floor points measured in metres). The same folder serves
+  every video of a fixed camera.</p>
+  <pre><code># new run or batch
+python vaila/sam3dinov3.py -i videos/ -o out --regions regions.toml --calib-dir floor/
+# a run you already have (no reprocessing)
+python vaila/sam3dinov3_lab.py --run-dir processed_sam3dinov3_.../ --calib-dir floor/</code></pre>
+  <p><code>floor/</code> holds <code>floor.ref2d</code> plus the clicked pixels of the same points (or a
+  <code>.dlt2d</code> and its <code>.ref2d</code>). Also: <code>--dlt2d</code>, <code>--ref2d</code>,
+  <code>--calib-pixels</code>, <code>--subject-height-m</code>, <code>--no-lab</code>. In the window:
+  <strong>Floor calibration folder (DLT2D)</strong>.</p>
+  <ul>
+    <li>The axes and origin are those of the <code>.ref2d</code>: number the points so that X and Y are
+    right-handed seen from above (X, then Y counter-clockwise). If the body comes out upside down the run
+    falls back to <code>approximate</code> and says why.</li>
+    <li>Body size comes from the network unless <code>--subject-height-m</code> is given.</li>
+    <li>Lens distortion is not corrected: with a wide-angle camera, undistort the video first.</li>
+    <li>Open <code>_lab</code> files in mkvis3d <strong>without</strong> <em>Convert Monocular</em>.</li>
+  </ul>
 
   <h2>CLI</h2>
 <pre># Simplest run: SAM 3 + SAM 3D Body on one clip or a folder

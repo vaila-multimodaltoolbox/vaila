@@ -1,7 +1,7 @@
 """CLI run hints for vailá menu entries (headless ``--cli`` mode).
 
 Version: 0.4.19
-Update Date: 09 December 2026
+Update Date: 23 December 2026
 """
 
 from __future__ import annotations
@@ -208,8 +208,13 @@ CLI_HINTS_BY_HANDLER: dict[str, CliRunHint] = {
         ("uv run vaila/videoprocessor.py",), "Merge/split videos GUI."
     ),
     "run_distortvideo": CliRunHint(
-        ("uv run vaila/vaila_distortvideo_gui.py",),
-        "Lens distortion GUI.",
+        (
+            "uv run vaila/lens_distortion.py",
+            "uv run vaila/lens_distortion.py video -i VIDEOS -p lens.toml",
+            "uv run vaila/lens_distortion.py video -i VIDEOS --preset auto",
+            "uv run vaila/lens_distortion.py csv -i CSV -p lens.toml",
+        ),
+        "Lens distortion: fit from straight lines; correct videos or pixel CSV.",
     ),
     "cut_video": CliRunHint(("uv run vaila/cutvideo.py",), "Cut video GUI."),
     "resize_video": CliRunHint(("uv run vaila/resize_video.py",), "Resize video GUI."),

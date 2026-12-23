@@ -1,86 +1,24 @@
 <!DOCTYPE html>
-<html lang="pt-BR">
+<html lang="en">
 <head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>vailá - vaila_distortvideo_gui</title>
-    <style>
-        body {
-            font-family: Arial, sans-serif;
-            margin: 40px;
-            line-height: 1.6;
-            background-color: #f5f5f5;
-        }
-        .container {
-            max-width: 800px;
-            margin: 0 auto;
-            background: white;
-            padding: 30px;
-            border-radius: 8px;
-            box-shadow: 0 2px 10px rgba(0,0,0,0.1);
-        }
-        h1 { color: #2c3e50; border-bottom: 3px solid #3498db; padding-bottom: 10px; }
-        h2 { color: #34495e; margin-top: 30px; }
-        .module-info { background: #ecf0f1; padding: 15px; border-radius: 5px; margin: 20px 0; }
-        .functions { background: #f8f9fa; padding: 15px; border-left: 4px solid #28a745; margin: 15px 0; }
-        .docstring { background: #fff3cd; padding: 15px; border-left: 4px solid #ffc107; margin: 15px 0; }
-        .errorr { background: #f8d7da; padding: 15px; border-left: 4px solid #dc3545; margin: 15px 0; }
-        code { background: #e9ecef; padding: 2px 6px; border-radius: 3px; }
-        pre { background: #f8f9fa; padding: 15px; border-radius: 5px; overflow-x: auto; }
-        .footer { margin-top: 40px; padding-top: 20px; border-top: 1px solid #dee2e6; color: #6c757d; font-size: 0.9em; }
-    </style>
+<meta charset="utf-8">
+<title>vaila_distortvideo_gui</title>
+<style>body{font-family:system-ui,sans-serif;max-width:860px;margin:2em auto;padding:0 1em;line-height:1.5}pre{background:#f4f4f4;padding:.8em;overflow-x:auto}table{border-collapse:collapse}td,th{border:1px solid #ccc;padding:4px 8px}</style>
 </head>
 <body>
-    <div class="container">
-        <h1>vailá - vaila_distortvideo_gui</h1>
-
-        <div class="module-info">
-            <h3>📋 Module Information</h3>
-            <p><strong>Category:</strong> Tools</p>
-            <p><strong>File:</strong> vaila\vaila_distortvideo_gui.py</p>
-            <p><strong>Lines:</strong> 779</p>
-            <p><strong>Size:</strong> 27058 characters</p>
-            <p><strong>Version:</strong> 0.3.114</p>
-        <p><strong>Updated:</strong> 25 August 2026</p>
-            <p><strong>Author:</strong> Prof. Paulo R. P. Santiago</p>
-            <p><strong>GUI Interface:</strong> ✅ Yes</p>
-        </div>
-
-        
-
-        <div class="docstring">
-            <h3>📖 Description</h3>
-            <pre>
-===============================================================================
-vaila_lensdistortvideo.py
-===============================================================================
-Author: Prof. Paulo R. P. Santiago
-Date: 21 Feb 2025
-Version: 0.1.1
-Python Version: 3.12.9
-===============================================================================
-
-This script processes videos applying lens distortion correction based on
-intrinsic camera parameters and distortion coefficients. Now, instead of loading
-parameters from a TOML file; it is possible to adjust them interactively
-through a graphical interface with sliders and buttons. For this, the first
-frame of the video and the result (undistorted image) is displayed in an updated
-preview in real time.
-===============================================================================
-</pre>
-        </div>
-
-        <div class="functions">
-            <h3>🔧 Main Functions</h3>
-            <p><strong>Total functions found:</strong> 17</p>
-            <ul><li><code>load_distortion_parameters</code></li><li><code>process_video</code></li><li><code>select_directory</code></li><li><code>select_file</code></li><li><code>distort_video_gui</code></li><li><code>distort_video_gui_cv2</code></li><li><code>run_distortvideo_gui</code></li><li><code>update_preview</code></li><li><code>add_slider</code></li><li><code>on_key_global</code></li><li><code>confirm</code></li><li><code>cancel</code></li><li><code>nothing</code></li><li><code>get_trackbar_value</code></li><li><code>slider_changed</code></li><li><code>entry_changed</code></li><li><code>on_mousewheel</code></li></ul>
-        </div>
-
-        <div class="footer">
-            <p>📅 Generated automatically on: 15/10/2025 08:04:44</p>
-            <p>🔗 Part of vailá - Multimodal Toolbox</p>
-            <p>🌐 <a href="https://github.com/vaila-multimodaltoolbox/vaila">GitHub Repository</a></p>
-        </div>
-    </div>
+<h1>vaila_distortvideo_gui</h1>
+<h2>Module Information</h2>
+<ul>
+<li><strong>Category:</strong> Tools</li>
+<li><strong>File:</strong> <code>vaila/vaila_distortvideo_gui.py</code></li>
+<li><strong>Version:</strong> 0.4.19</li>
+<li><strong>Updated:</strong> 2026-12-23</li>
+<li><strong>GUI Interface:</strong> Yes</li>
+</ul>
+<h2>What it does</h2>
+<p>Opens the lens distortion window of <i>vailá</i>. See <code>lens_distortion.md</code> for the steps, the automatic line detection and the limits.</p>
+<pre><code>
+python vaila/vaila_distortvideo_gui.py [video.mp4]
+</code></pre>
 </body>
 </html>
