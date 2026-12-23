@@ -1,0 +1,30 @@
+{
+ "name": "gopro_hero10_narrow_4x3",
+ "camera": "HERO10 Black",
+ "lens": "narrow",
+ "aspect": "4:3",
+ "model": "fisheye",
+ "stretch": "none",
+ "fx_h": 0.89815129,
+ "fy_h": 0.8989773,
+ "cx_h": 0.00247343,
+ "cy_h": -0.00228047,
+ "k": [
+  0.3547765426312447,
+  0.018496396073689216,
+  0.2968005574283172,
+  -0.1499094084894615
+ ],
+ "source": {
+  "repository": "https://github.com/gyroflow/lens_profiles",
+  "license": "CC0-1.0",
+  "file": "GoPro/GoPro_HERO10 Black_Narrow_NO-EIS_4by3.json",
+  "calibrated_by": "Eddy",
+  "date": "2022-01-21",
+  "rms_px": 0.5364249358531953,
+  "calibration_size": [
+   5120,
+   3840
+  ]
+ }
+}

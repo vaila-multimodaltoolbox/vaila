@@ -1,0 +1,30 @@
+{
+ "name": "gopro_hero11_wide_8x7",
+ "camera": "HERO11 Black",
+ "lens": "wide",
+ "aspect": "8:7",
+ "model": "fisheye",
+ "stretch": "none",
+ "fx_h": 0.50712503,
+ "fy_h": 0.50691557,
+ "cx_h": 0.004485,
+ "cy_h": -0.00094468,
+ "k": [
+  0.03139553973504779,
+  0.05974110122697331,
+  -0.043366819910340776,
+  0.009924139209409393
+ ],
+ "source": {
+  "repository": "https://github.com/gyroflow/lens_profiles",
+  "license": "CC0-1.0",
+  "file": "GoPro/GoPro_HERO11 Black_Wide_8by7.json",
+  "calibrated_by": "Eddy",
+  "date": "2022-09-18",
+  "rms_px": 0.9634211910573345,
+  "calibration_size": [
+   5312,
+   4648
+  ]
+ }
+}

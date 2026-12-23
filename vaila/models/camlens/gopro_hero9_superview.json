@@ -1,0 +1,31 @@
+{
+ "name": "gopro_hero9_superview",
+ "camera": "HERO9 Black",
+ "lens": "superview",
+ "aspect": "16:9",
+ "model": "fisheye",
+ "stretch": "gopro_superview",
+ "fx_h": 0.59569454,
+ "fy_h": 0.59592394,
+ "cx_h": 0.00744334,
+ "cy_h": 0.00015503,
+ "k": [
+  0.032857643499943856,
+  0.05573728082764548,
+  -0.038398907176739244,
+  0.006864853954539248
+ ],
+ "source": {
+  "repository": "https://github.com/gyroflow/lens_profiles",
+  "license": "CC0-1.0",
+  "file": "GoPro/GoPro_HERO9 Black_Wide_4by3.json",
+  "calibrated_by": "Eddy",
+  "date": "2022-09-18",
+  "rms_px": 0.8007467595930786,
+  "calibration_size": [
+   5312,
+   3984
+  ],
+  "stretch": "gyroflow gopro_superview polynomial (GPL-3.0-or-later)"
+ }
+}

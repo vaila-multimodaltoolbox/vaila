@@ -1,0 +1,30 @@
+{
+ "name": "gopro_hero9_linear_4x3",
+ "camera": "HERO9 Black",
+ "lens": "linear",
+ "aspect": "4:3",
+ "model": "fisheye",
+ "stretch": "none",
+ "fx_h": 0.63763451,
+ "fy_h": 0.63824105,
+ "cx_h": 0.00084031,
+ "cy_h": 0.00062746,
+ "k": [
+  0.34852673679982166,
+  0.04387359612776091,
+  0.2673222522667108,
+  -0.12944823695536908
+ ],
+ "source": {
+  "repository": "https://github.com/gyroflow/lens_profiles",
+  "license": "CC0-1.0",
+  "file": "GoPro/GoPro_HERO9 Black_Linear_4by3.json",
+  "calibrated_by": "Eddy",
+  "date": "2022-01-21",
+  "rms_px": 0.5901497845866364,
+  "calibration_size": [
+   5120,
+   3840
+  ]
+ }
+}

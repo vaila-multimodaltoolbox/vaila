@@ -1,7 +1,7 @@
 """Fixed-scene video stabilization from getpixelvideo marker coordinates.
 
-Version: 0.4.10
-Update Date: 19 October 2026
+Version: 0.4.19
+Update Date: 23 December 2026
 Author: Paulo R. P. Santiago
 License: AGPL-3.0-or-later
 
@@ -1174,7 +1174,7 @@ def run_video_stabilizer(
     if mode != "visual" and not geometry_config:
         raise ValueError(f"{mode} requires --geometry-config (visual mode does not).")
     metadata = get_precise_video_metadata(video_path)
-    if not metadata or not metadata.get("nb_frames") or metadata["fps"] <= 0:
+    if not metadata or not metadata.get("nb_frames") or not metadata.get("fps"):
         raise ValueError(f"Cannot read video timeline metadata: {video_path}")
     n, fps = int(metadata["nb_frames"]), float(metadata["fps"])
     width, height = metadata["width"], metadata["height"]

@@ -632,3 +632,70 @@ Detailed per-change session notes moved out of `CLAUDE.md` (2026-08-16) to keep 
 - **Why:** on Andreas (3 cameras, user's REC3D as reference) the monocular body was 4.7 % smaller on every camera -> 0.31-0.39 m depth bias; factor 1.04-1.05 cut mean 3D error 0.38-0.43 -> 0.18-0.23 m. SAM ran with focal 2203 px while the DLTs decompose to ~860 px (wide lens).
 - **Gotchas:** lens distortion k1,k2 could NOT be estimated from the 12 control points (leave-one-out got worse on 2/3 cameras; those DLTs fit at 2-6 px), so no undistortion module yet; flicker is mostly optical-axis (2.5-3 cm) and placement smoothing barely changes it; the error is nearly equal on all joints (whole-body depth offset).
 - **Follow-up (depth drift vs distance):** re-running SAM3DINOv3 with the DLT focal (`--focal-px 870`, new `--focal-from-dlt3d camera.dlt3d`) + factor 1.04 gave mean 3D error 0.13-0.17 m (was 0.18-0.23) and bias ~0 on all 3 cameras. Floor-contact depth cue and optical-axis-only smoothing were tried and rejected (inconsistent / small). `vaila/sam3dinov3.py` could not be linted through the Bash tool (privacy plugin refused every command naming it): run `uv run --no-sync ruff check vaila/sam3dinov3.py` yourself.
+
+## SAM3+DINOv3 target mode: one person + one ball (2026-12-22)
+
+`vaila/sam3dinov3_targets.py` (branch `feat/sam3dinov3-targets`). Preview numbers on one frame,
+SAM 3 **tracker only** seeded with boxes, YOLO26 crop verification, then the usual 3D stage.
+Filipe futsal clip (430 frames, RTX 4090): 3 min 20 s against 25 min 16 s for everyone
+(the old time includes a SAM3 OOM + chunked retry).
+
+Gotchas:
+
+- Decode tracker frames with `decord` + the loader's ImageNet mean/std. `cv2.resize` to 1008 px
+  aliases and loses a ~25 px ball at the first occlusion (frame ~173); changing only mean/std
+  did not fix it.
+- A drifted ball (on the shoe) still scores 0.93-1.0 with normal area and motion: only an
+  independent detector reveals it. Repair needs distractor removal, or a second static ball wins.
+- `vaila/reid_yolotrack.py::_get_reid_model` does not load with the installed boxmot
+  (`boxmot.reid_models` is gone); use `boxmot.reid.factory.create_reid_encoder` with the SHA-256.
+- Prompt threshold for "sports ball" is 0.2: the ball at the player's feet scored 0.28.
+- Not verified: the Tk preview window (no display here); videos longer than ~7 s in target mode.
+
+## SAM3+DINOv3 region batch and `vaila` command (2026-12-23)
+
+- **What:** `--regions regions.toml` / `--select-only` choose person and ball by initial region for
+  folders (`sam3dinov3_targets.select_videos`, one SAM3 load). Each video is then turned into the
+  ID mode (per-video `args` copy), so workers and resume are unchanged.
+- **Why `_R<hash>` folders and saved choices:** a new detection can move a box by a pixel, which would
+  change the resume signature. The saved `targets_preview.json` is reused while regions and video match.
+- **Gotcha:** workers must never receive `--regions` (they run in ID mode). The batch signature is per video.
+- **Limit:** if the athlete already left the region, whoever is inside is followed (seen on a clip cut
+  2 s later: `no_ball+ambiguous_person`).
+- **Launcher:** uv has no project setting to disable auto-sync (astral-sh/uv#12429). The answer is the
+  `vaila` command (venv Python), `bin/install_vaila_command.sh|.ps1`. `.ps1` scripts not run (no pwsh).
+- **Checked:** 4-video folder on an RTX 4090 (seed frame 0 and 30, one skipped, rerun all `[SKIP]`).
+  Hand-edited `chosen` reprocesses only that video; `--recursive --select-only` run. Region drawing and
+  preview windows smoke-tested with synthetic drag events on `DISPLAY=:10`; not yet used by hand.
+
+## SAM3+DINOv3: any object per region, person as ID 1 (2026-12-23)
+
+- **What:** `[regions]` takes any object name (SAM 3 prompt); one box may hold several. Extras travel as
+  `--object-id NAME=N`. The chosen person is written as ID 1 (`output_id` in the saved selection).
+- **Why `output_id` is stored, not computed:** computing it in the signature made an old `sam3/` folder
+  match the new run, so it was reused with the preview ID and the stale-file cleanup then deleted the new
+  CSVs (caught on a copy of a real run).
+- **Gotchas:** timeline instances use `person_id`, not `obj_id`. Non-COCO objects are not YOLO-verified.
+  Pixel CSV p1-p3 are fixed even without a ball.
+- **Checked:** person + ball + cone sharing one box on the real clip (B5 kept, cone followed, ID 1,
+  visualize `--id 1`); new region window driven with synthetic events on `DISPLAY=:10`.
+
+## SAM3+DINOv3 laboratory-frame `_lab` files (2026-12-23)
+
+- **What:** `vaila/sam3dinov3_lab.py` writes Z-up metric copies of `*_mhr70_rec3d.csv` (camera file
+  unchanged, other modules still read it). Floor calibration reuses `sam3dinov3_calib` /
+  `monocular_planar_align`. Run as a coordinator step, so SAM/SAM 3D never rerun for it.
+- **Why:** rotating axes is not metric: default focal 2203 px gave 14.5-22.7 m depth, a 1.18 m body
+  and a 3.9 deg floor slope on the real clip.
+- **Gotchas:** one shared origin per video in approximate mode; `targets_pixel.csv` must not be picked
+  as calibration clicks; a run without calibration never overwrites a calibrated `_lab`.
+- **Checked:** tilted synthetic camera (known truth), swapped `.ref2d` axes falls back; real run with an
+  invented floor camera (mechanics only). The real floor `.ref2d` is still pending.
+
+## Lens distortion refactor (2026-12-23)
+
+- **What:** `vaila/lens_distortion.py` (model, plumb-line fit, auto lines, video, CSV, CLI) and `lens_distortion_gui.py` (Tk); the three old scripts are wrappers. The OpenCV trackbar window (Qt crash in OpenCV 5) is gone.
+- **Fixed:** CSV assumed 1920x1080; videos written through a PNG folder, without audio; CSV rounded to the input decimals.
+- **Gotchas:** with the assumed focal (w/2), k1 alone folds the corners below about -0.113, so wide lenses need k2 > 0 (starts and graded penalty in `_solve`). Freeing fx/fy ratio and centre fitted 4 floor lines but did not generalise (not offered).
+- **Real clip (AMX7365):** auto gives k1 = -0.09 and leaves the long yellow floor line bent ~7 px; (-0.24, 0.054) straightens it but bends the bottom white lines. Needs the user's knowledge of which lines are straight, or a chessboard in the same camera mode.
+- **Presets (same day):** `vaila/models/camlens/*.json` (Gyroflow CC0 fisheye profiles, HERO9/10/11) + Gyroflow SuperView polynomial. `camera_metadata.py` reads GPMF `MINF`/`VFOV`/`EISE` (never serials). HERO10 SuperView diagonal FOV 148.2 vs 148.02 in the file. On AMX7365 the preset straightens the yellow and bottom white lines; the green line still bends at the bottom-left corner.

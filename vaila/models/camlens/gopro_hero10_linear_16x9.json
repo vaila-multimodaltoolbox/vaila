@@ -1,0 +1,30 @@
+{
+ "name": "gopro_hero10_linear_16x9",
+ "camera": "HERO10 Black",
+ "lens": "linear",
+ "aspect": "16:9",
+ "model": "fisheye",
+ "stretch": "none",
+ "fx_h": 0.84759435,
+ "fy_h": 0.84912605,
+ "cx_h": 0.00077389,
+ "cy_h": 0.00238925,
+ "k": [
+  0.35029706500201957,
+  0.03071782327101835,
+  0.2982002626114863,
+  -0.1590018195047331
+ ],
+ "source": {
+  "repository": "https://github.com/gyroflow/lens_profiles",
+  "license": "CC0-1.0",
+  "file": "GoPro/GoPro_HERO10 Black_Linear_16by9.json",
+  "calibrated_by": "Eddy",
+  "date": "2022-01-21",
+  "rms_px": 0.7426648877666266,
+  "calibration_size": [
+   5312,
+   2988
+  ]
+ }
+}

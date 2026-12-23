@@ -1,0 +1,30 @@
+{
+ "name": "gopro_hero10_wide_16x9",
+ "camera": "HERO10 Black",
+ "lens": "wide",
+ "aspect": "16:9",
+ "model": "fisheye",
+ "stretch": "none",
+ "fx_h": 0.83163001,
+ "fy_h": 0.83204758,
+ "cx_h": -0.00029057,
+ "cy_h": -0.00779093,
+ "k": [
+  0.034213889574164644,
+  0.06767320765357862,
+  -0.07408969996955275,
+  0.029944425249175583
+ ],
+ "source": {
+  "repository": "https://github.com/gyroflow/lens_profiles",
+  "license": "CC0-1.0",
+  "file": "GoPro/GoPro_HERO10 Black_Wide_16by9.json",
+  "calibrated_by": "Eddy",
+  "date": "2022-01-21",
+  "rms_px": 0.2667577846432983,
+  "calibration_size": [
+   3840,
+   2160
+  ]
+ }
+}

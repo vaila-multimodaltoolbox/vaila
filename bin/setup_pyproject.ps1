@@ -314,7 +314,9 @@ if (-not $NoSync) {
 
     Write-Host ''
     Write-Host "Done. vailá ready for target='$Target' with extras=[$($ExtrasList -join ' ')]." -ForegroundColor Green
-    Write-Host 'Run the GUI:   uv run vaila.py'
+    try { & (Join-Path $PSScriptRoot 'install_vaila_command.ps1') }
+    catch { Write-Warning "could not create the 'vaila' command: $_" }
+    Write-Host 'Run the GUI:   vaila'
     $updateExtras = $ExtrasList -join ','
     if ($updateExtras) {
         Write-Host "Update safely: pwsh bin/setup_pyproject.ps1 -Target $Target -Extras $updateExtras -Upgrade -Yes"

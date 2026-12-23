@@ -6,7 +6,7 @@ Email: paulosantiago@usp.br
 GitHub: https://github.com/vaila-multimodaltoolbox/vaila
 
 Creation Date: 01 August 2026
-Update Date: 17 December 2026
+Update Date: 23 December 2026
 Version: 0.4.19
 
 Description:
@@ -59,6 +59,11 @@ Usage:
     uv run python -u vaila/sam3dinov3.py \
         -i clip.mp4 -o /path/to/output --intrinsics-toml cam_intrinsics.toml
 
+    # Target mode: follow one person (and one ball) chosen on the first frame
+    uv run --no-sync python -u vaila/sam3dinov3.py -i clip.mp4 -o out --preview-targets
+    uv run --no-sync python -u vaila/sam3dinov3.py -i clip.mp4 -o out \\
+        --targets out/targets_preview.json --person-id 24 --ball-id 5
+
     # GUI: omit arguments, or Frame B -> YOLO + FB -> SAM3+DINOv3 3D
 
 Runtime:
@@ -77,12 +82,16 @@ import contextlib
 import csv
 import datetime as dt
 import functools
+import glob
 import gzip
+import hashlib
 import importlib
 import io
 import json
 import os
+import re
 import shlex
+import subprocess
 import sys
 import time
 import tkinter as tk
@@ -183,6 +192,15 @@ except ImportError:
         ask_output_directory,
         link_output_to_input,
     )
+
+try:
+    from . import sam3dinov3_targets as targets
+except ImportError:
+    import sam3dinov3_targets as targets  # ty: ignore[unresolved-import]
+try:
+    from . import sam3dinov3_lab as lab
+except ImportError:
+    import sam3dinov3_lab as lab  # ty: ignore[unresolved-import]
 
 # Fix a silent-failure environment bug before any torch.compile-triggering
 # call happens (direct CLI run; the GUI subprocess-dispatch path below gets
@@ -355,6 +373,13 @@ class Sam3dGuiSettings:
     depth: int = -1
     intrinsics_toml: Path | None = None
     lock_identity: bool = True
+    target_preview: Path | None = None
+    person_id: int | None = None
+    ball_id: int | None = None
+    ball_box: tuple[float, float, float, float] | None = None
+    regions: Path | None = None
+    select_only: bool = False
+    calib_dir: Path | None = None
 
 
 # --------------------------------------------------------------------------- #
@@ -770,9 +795,7 @@ def _lock_identities(
                     int(r["obj_id"]),
                 ),
             )[: max(1, int(max_persons))]
-            slots = [
-                {"id": int(r["obj_id"]), "aliases": set(), "bbox": None} for r in ranked
-            ]
+            slots = [{"id": int(r["obj_id"]), "aliases": set(), "bbox": None} for r in ranked]
         if first_frame is None:
             first_frame = frame
         by_id = {int(r["obj_id"]): r for r in rows}
@@ -1359,7 +1382,11 @@ Main outputs
                                          the model's own regressed rotations (not a
                                          position-only heuristic) -- see joint_kinematics.py.
 <video>_id_NN_mhr70_3d.csv              Wide, named columns (nose_x, nose_y, nose_z, ...).
-<video>_id_NN_mhr70_rec3d.csv           Wide, vailá rec3d convention (p0_x,p0_y,p0_z, ...).
+<video>_id_NN_mhr70_rec3d.csv           Wide, vailá rec3d convention (p0_x,p0_y,p0_z, ...),
+                                         CAMERA frame (+y down).
+<video>_id_NN_mhr70_rec3d_lab.csv/.3d    Same, metres with Z up (+ _lab_m.c3d). Floor frame of
+                                         --dlt2d/--ref2d; without them only rotated
+                                         (approximate). See <video>_lab_info.json.
 <video>_id_NN_markers.csv               Wide 2D for REC2D / getpixelvideo.
 <video>_sam3dinov3_predictions.json.gz  Full provenance and per-instance predictions.
 meshes/frame_NNNNNN.npz                 Only with --save-mesh (vertices + obj_ids).
@@ -1511,12 +1538,25 @@ def run_sam3d_from_sam(
     empty_cache_guard.enter_context(_no_per_frame_empty_cache())
     t_loop0 = time.perf_counter()
 
+    # Target mode: the chosen person is already verified, so the SAM score/area
+    # filters must not drop detector-recovered frames.
+    sam_dir = getattr(guidance, "sam_dir", None)
+    target_mode = sam_dir is not None and targets.saved_signature(sam_dir) is not None
+    min_sam_score = 0.0 if target_mode else float(args.min_sam_score)
+    min_sam_area = 0 if target_mode else int(args.min_sam_area)
+    object_rows: dict[str, dict[int, dict[str, Any]]] = {}
+    if target_mode:
+        for path in sorted(guidance.sam_dir.glob(f"{glob.escape(stem)}_*_tracks.csv")):
+            name = path.name[len(stem) + 1 : -len("_tracks.csv")]
+            if name != "person":
+                object_rows[name] = targets.read_target_tracks_csv(path)
+
     locked_guidance = None
     if not getattr(args, "no_lock_identity", False):
         locked_guidance = _lock_identities(
             guidance,
-            min_score=float(args.min_sam_score),
-            min_area=int(args.min_sam_area),
+            min_score=min_sam_score,
+            min_area=min_sam_area,
             max_persons=int(args.max_persons),
             lock_ids=getattr(args, "lock_id", None),
             total_frames=total_frames,
@@ -1550,8 +1590,8 @@ def run_sam3d_from_sam(
                 frame_guidance = _guidance_for_frame(
                     guidance,
                     frame_idx,
-                    min_score=float(args.min_sam_score),
-                    min_area=int(args.min_sam_area),
+                    min_score=min_sam_score,
+                    min_area=min_sam_area,
                     max_persons=int(args.max_persons),
                 )
             if frame_idx % stride == 0 and frame_guidance:
@@ -1613,11 +1653,15 @@ def run_sam3d_from_sam(
                 timeline[frame_idx] = instances
 
             if writer is not None:
+                object_boxes = {
+                    name: rows.get(frame_idx, {}).get("box") for name, rows in object_rows.items()
+                }
 
                 def _write_overlay(
                     frame_bgr=frame_bgr,
                     frame_guidance=frame_guidance,
                     instances=instances,
+                    objects=object_boxes,
                 ) -> None:
                     overlay = _draw_sam_guidance(
                         frame_bgr,
@@ -1634,6 +1678,14 @@ def run_sam3d_from_sam(
                             int(track["obj_id"]): _track_xyxy(track) for track, _ in frame_guidance
                         },
                     )
+                    for name, box in objects.items():
+                        if box is None:
+                            continue
+                        x1, y1, x2, y2 = (round(v) for v in box)
+                        cv2.rectangle(overlay, (x1, y1), (x2, y2), (0, 165, 255), 2)
+                        cv2.putText(
+                            overlay, name, (x1, y1 - 6), 0, 0.6, (0, 165, 255), 2, cv2.LINE_AA
+                        )
                     writer.write(overlay)
 
                 t2 = time.perf_counter()
@@ -1700,6 +1752,71 @@ def run_sam3d_from_sam(
     )
 
 
+def _write_target_outputs(
+    output_dir: Path,
+    stem: str,
+    sam_dir: Path,
+    timeline: dict[int, list[dict[str, Any]]],
+    names: list[str],
+    n_frames: int,
+) -> tuple[dict[str, Any], list[Path]]:
+    """Target mode: per-frame status CSVs and the DLT2D pixel CSV."""
+    selection = json.loads((sam_dir / targets.SELECTION_FILE).read_text(encoding="utf-8"))
+    files: list[Path] = []
+    status: dict[str, dict[str, int]] = {}
+    tracks: dict[str, dict[int, dict[str, Any]]] = {}
+    for name in targets.target_names(selection):
+        source = sam_dir / f"{stem}_{targets.slug(name)}_tracks.csv"
+        if not source.is_file():
+            continue
+        rows = targets.read_target_tracks_csv(source)
+        counts = [row["status"] for row in rows.values()]
+        status[name] = {s: counts.count(s) for s in targets.STATUSES if s in counts}
+        destination = output_dir / source.name
+        destination.write_bytes(source.read_bytes())
+        files.append(destination)
+        tracks[name] = rows
+    ball = tracks.get("ball", {})
+    wanted = selection.get("requested") or sorted(selection.get("extra") or {})
+    extra = {name: tracks.get(name, {}) for name in wanted}
+
+    # A redo must not keep files of an earlier target or of another person ID.
+    keep = {path.name for path in files}
+    current = {int(i["person_id"]) for instances in timeline.values() for i in instances}
+    for path in output_dir.glob(f"{glob.escape(stem)}_*"):
+        rest = path.name[len(stem) + 1 :]
+        old_id = re.match(r"id_(\d+)_", rest)
+        stale_id = old_id is not None and int(old_id[1]) not in current
+        if stale_id or (path.name.endswith("_tracks.csv") and path.name not in keep):
+            path.unlink(missing_ok=True)
+    # Meshes carry the person ID too (a redo without --save-mesh leaves the old ones).
+    for path in (output_dir / "meshes").glob("frame_*.npz"):
+        with np.load(path) as mesh:
+            stale = not {int(i) for i in mesh["obj_ids"]} <= current
+        if stale:
+            path.unlink()
+
+    # Ground contact of the person: the lowest foot point in the image.
+    foot_idx = [i for i, n in enumerate(names) if "heel" in n or "toe" in n or "ankle" in n]
+    feet: dict[int, tuple[float, float]] = {}
+    for frame, instances in timeline.items():
+        points = np.asarray(instances[0]["keypoints_2d"])[foot_idx]
+        lowest = points[np.argsort(points[:, 1])[-3:]]
+        feet[frame] = (float(lowest[:, 0].mean()), float(lowest[:, 1].max()))
+    pixel_path = output_dir / f"{stem}_targets_pixel.csv"
+    targets.write_pixel_csv(pixel_path, max(n_frames, max(timeline) + 1), feet, ball, extra)
+    files.append(pixel_path)
+    meta = {
+        "targets": targets.selection_signature(selection),
+        "target_status": status,
+        "source_ids": {
+            n: targets.target_entry(selection, n)["id"] for n in targets.target_names(selection)
+        },
+        "pixel_points": targets.pixel_legend(list(extra)),
+    }
+    return meta, files
+
+
 def _finalize_sam3d_outputs(
     video_path: Path,
     output_dir: Path,
@@ -1742,6 +1859,12 @@ def _finalize_sam3d_outputs(
             n_frames=max(frame_idx, max(timeline) + 1),
         )
     )
+    target_meta: dict[str, Any] = {}
+    if targets.saved_signature(guidance.sam_dir) is not None:
+        target_meta, target_files = _write_target_outputs(
+            output_dir, stem, guidance.sam_dir, timeline, names, frame_idx
+        )
+        written.extend(target_files)
     meta = {
         "video": str(video_path),
         "sam_results": str(guidance.sam_dir),
@@ -1756,6 +1879,7 @@ def _finalize_sam3d_outputs(
         "intrinsics_toml": (
             str(args.intrinsics_toml) if getattr(args, "intrinsics_toml", None) else None
         ),
+        **target_meta,
         **(extra_meta or {}),
     }
     written.append(write_predictions_json(output_dir, stem, timeline, names, meta=meta))
@@ -2109,6 +2233,89 @@ def _release_gpu_memory() -> None:
 # --------------------------------------------------------------------------- #
 # per-video orchestration
 # --------------------------------------------------------------------------- #
+def _target_mode(args: argparse.Namespace) -> bool:
+    return any(
+        getattr(args, name, None) is not None
+        for name in ("targets", "person_id", "ball_id", "person_box", "ball_box", "object_id")
+    )
+
+
+def _target_selection(args: argparse.Namespace, video_path: Path) -> dict[str, Any] | None:
+    """The chosen person/ball, or ``None`` for the everyone-in-the-video mode."""
+    if not _target_mode(args):
+        return None
+    return targets.resolve_selection(
+        video_path,
+        args.targets,
+        args.person_id,
+        args.ball_id,
+        ball_box=args.ball_box,
+        person_box=args.person_box,
+        frame=int(args.sam_frame),
+        object_ids=getattr(args, "object_id", None),
+    )
+
+
+def _video_dir_name(
+    video_path: Path, selection: dict[str, Any] | None, region_tag: str | None = None
+) -> str:
+    """Different targets get different folders, so their outputs never mix."""
+    if region_tag:  # region batch: stable even if a redo moves a box by a pixel
+        return f"{video_path.stem}_R{region_tag}"
+    if selection is None:
+        return video_path.stem
+    name = f"{video_path.stem}_P{selection['person']['id']}"
+    if selection.get("ball"):
+        name += f"_B{selection['ball']['id']}"
+    for key, entry in sorted((selection.get("extra") or {}).items()):
+        name += f"_{targets.slug(key)}{entry['id']}"
+    boxed = any((selection.get(k) or {}).get("manual") for k in ("person", "ball"))
+    if boxed or selection.get("frame"):
+        # IDs alone do not tell drawn boxes or preview frames apart.
+        signature = targets.selection_signature(selection) or ""
+        name += "_" + hashlib.sha1(signature.encode(), usedforsecurity=False).hexdigest()[:6]
+    return name
+
+
+def _reusable_local_sam(
+    output_dir: Path, video_path: Path, selection: dict[str, Any] | None
+) -> Path | None:
+    """A complete ``sam3/`` run made for the same targets (or for none)."""
+    local = find_local_sam_dir(output_dir, expected_frames=_video_frame_count(video_path))
+    if local is None or targets.saved_signature(local) != targets.selection_signature(selection):
+        return None
+    return local
+
+
+def _run_target_stage(
+    video_path: Path,
+    sam_dir: Path,
+    selection: dict[str, Any],
+    device: int,
+    checkpoint: Path | None = None,
+) -> None:
+    sam_dir.mkdir(parents=True, exist_ok=True)
+    request = sam_dir / "targets_request.json"
+    request.write_text(json.dumps(selection, indent=2) + "\n", encoding="utf-8")
+    cmd = [
+        sys.executable,
+        "-u",
+        str(Path(targets.__file__).resolve()),
+        "track",
+        "-i",
+        str(video_path),
+        "-o",
+        str(sam_dir),
+        "--selection",
+        str(request),
+    ]
+    _add_if_value(cmd, "--checkpoint", checkpoint)
+    _log("Target stage CLI: " + shlex.join(cmd))
+    result = run_isolated_gpu_subprocess(cmd, device=device)
+    if result.returncode != 0:
+        raise RuntimeError(f"target tracking failed with subprocess exit={result.returncode}")
+
+
 def _resolve_or_run_sam(
     video_path: Path,
     output_dir: Path,
@@ -2121,20 +2328,26 @@ def _resolve_or_run_sam(
         sam_dir = args.worker_sam_dir.expanduser().resolve()
         _log(f"Reusing SAM3 results: {sam_dir}")
         return sam_dir
+    selection = _target_selection(args, video_path)
     if args.sam_results is not None:
         sam_dir = resolve_sam_results_dir(
             args.sam_results,
             video_path,
             single_video=single_video,
         )
+        if targets.saved_signature(sam_dir) != targets.selection_signature(selection):
+            raise ValueError(f"{sam_dir} was not made for the targets of this run")
         _log(f"Reusing SAM3 results: {sam_dir}")
         return sam_dir
-    local = find_local_sam_dir(output_dir, expected_frames=_video_frame_count(video_path))
+    local = _reusable_local_sam(output_dir, video_path, selection)
     if local is not None:
         _log(f"Reusing SAM3 results already present in the run dir: {local}")
         return local
 
     sam_dir = output_dir / "sam3"
+    if selection is not None:
+        _run_target_stage(video_path, sam_dir, selection, int(args.device), args.sam_checkpoint)
+        return sam_dir
     run_sam_stage(
         video_path,
         sam_dir,
@@ -2260,6 +2473,14 @@ def build_worker_command(
         cmd.extend(["--lock-id", *[str(int(i)) for i in args.lock_id]])
     if args.verbose_model:
         cmd.append("--verbose-model")
+    _add_if_value(cmd, "--targets", getattr(args, "targets", None))
+    _add_if_value(cmd, "--person-id", getattr(args, "person_id", None))
+    _add_if_value(cmd, "--ball-id", getattr(args, "ball_id", None))
+    for item in getattr(args, "object_id", None) or []:
+        cmd.extend(["--object-id", item])
+    for flag, attr in (("--person-box", "person_box"), ("--ball-box", "ball_box")):
+        if getattr(args, attr, None) is not None:
+            cmd.extend([flag, *[str(float(v)) for v in getattr(args, attr)]])
     _add_if_value(cmd, "--gpu-workers", getattr(args, "gpu_workers", None))
     for flag, attr in (
         ("--profile-timing", "profile_timing"),
@@ -2291,6 +2512,11 @@ def _build_dry_run_report(
         f"sam3d_weights    : {weights_dir}",
         f"weights_state    : {weights_state}",
         f"sam_results      : {args.sam_results or '(run SAM 3 per video)'}",
+        f"targets          : {args.targets or '-'} person={args.person_id} ball={args.ball_id} "
+        f"person_box={args.person_box} ball_box={args.ball_box} "
+        f"objects={getattr(args, 'object_id', None)}",
+        f"regions          : {getattr(args, 'regions', None) or '-'}",
+        f"lab_frame        : {lab.lab_options(args) if not getattr(args, 'no_lab', False) else 'off'}",
         f"prompt           : {args.text}",
         f"inference_type   : {args.inference_type}",
         f"mask_conditioned : {not args.no_mask}",
@@ -2305,8 +2531,10 @@ def _build_dry_run_report(
         "",
         "Planned per-video work:",
     ]
+    regions = getattr(args, "regions", None)
+    tag = targets.regions_hash(targets.load_regions(regions))[:6] if regions else None
     for video in videos:
-        out_dir = output_base / video.stem
+        out_dir = output_base / _video_dir_name(video, None, tag)
         frames = _video_frame_count(video)
         lines.append(f"  {video.name}  frames={frames if frames > 0 else '?'}  ->  {out_dir}")
     lines.append("")
@@ -2399,6 +2627,20 @@ def _format_gui_cli(settings: Sam3dGuiSettings) -> list[str]:
         cmd.append("--save-mesh")
     if not settings.lock_identity:
         cmd.append("--no-lock-identity")
+    if settings.calib_dir is not None:
+        cmd.extend(["--calib-dir", str(settings.calib_dir)])
+    if settings.regions is not None:
+        cmd.extend(["--regions", str(settings.regions)])
+        if settings.select_only:
+            cmd.append("--select-only")
+    if settings.target_preview is not None:
+        cmd.extend(["--targets", str(settings.target_preview)])
+    if settings.person_id is not None:
+        cmd.extend(["--person-id", str(settings.person_id)])
+    if settings.ball_box is not None:
+        cmd.extend(["--ball-box", *[f"{v:.0f}" for v in settings.ball_box]])
+    elif settings.ball_id is not None:
+        cmd.extend(["--ball-id", str(settings.ball_id)])
     return cmd
 
 
@@ -2437,6 +2679,13 @@ def run_sam3dinov3(existing_root: Any | None = None) -> None:
             self.mesh_var = tk.BooleanVar(value=False)
             self.lock_var = tk.BooleanVar(value=True)
             self.recursive_var = tk.BooleanVar(value=False)
+            self.target_var = tk.BooleanVar(value=False)
+            self.person_id_var = tk.StringVar()
+            self.ball_id_var = tk.StringVar()
+            self.ball_box: tuple[float, float, float, float] | None = None
+            self.preview_json: Path | None = None
+            self.regions_var = tk.StringVar()
+            self.calib_var = tk.StringVar()
             self.depth_var = tk.StringVar(value="-1")
 
             frame = ttk.Frame(self, padding=12)
@@ -2482,6 +2731,7 @@ def run_sam3dinov3(existing_root: Any | None = None) -> None:
             _path_row("Output parent", self.output_var, self._browse_output)
             _path_row("Existing SAM results (optional)", self.sam_var, self._browse_sam)
             _path_row("SAM 3D Body weights dir", self.weights_var, self._browse_weights)
+            _path_row("Floor calibration folder (DLT2D)", self.calib_var, self._browse_calib)
 
             def _entry_row(label: str, var: tk.StringVar, width: int = 12) -> None:
                 nonlocal row
@@ -2550,6 +2800,31 @@ def run_sam3dinov3(existing_root: Any | None = None) -> None:
             )
             row += 1
 
+            ttk.Checkbutton(
+                frame,
+                text="Choose targets on the first frame (follow one person + one ball, faster)",
+                variable=self.target_var,
+            ).grid(row=row, column=0, columnspan=3, sticky="w", pady=2)
+            ttk.Button(frame, text="Preview…", command=self._preview_targets).grid(
+                row=row, column=3, sticky="w", padx=(6, 0)
+            )
+            row += 1
+            _entry_row("Person ID (P number)", self.person_id_var)
+            _entry_row("Ball ID (B number, blank = none)", self.ball_id_var)
+
+            _path_row(
+                "Regions TOML (batch, instead of IDs)", self.regions_var, self._browse_regions
+            )
+            region_buttons = ttk.Frame(frame)
+            region_buttons.grid(row=row, column=1, columnspan=3, sticky="w", pady=2)
+            ttk.Button(region_buttons, text="Draw regions…", command=self._draw_regions).pack(
+                side="left", padx=(0, 6)
+            )
+            ttk.Button(region_buttons, text="Check selection", command=self._check_selection).pack(
+                side="left"
+            )
+            row += 1
+
             buttons = ttk.Frame(frame)
             buttons.grid(row=row, column=0, columnspan=4, sticky="e", pady=(12, 0))
             ttk.Button(buttons, text="Help", command=self._open_help).pack(side="left", padx=4)
@@ -2591,6 +2866,13 @@ def run_sam3dinov3(existing_root: Any | None = None) -> None:
             if path:
                 self.weights_var.set(path)
 
+        def _browse_calib(self) -> None:
+            path = filedialog.askdirectory(
+                parent=self, title="Folder with the floor .dlt2d/.ref2d (metres)"
+            )
+            if path:
+                self.calib_var.set(path)
+
         def _browse_intrinsics_toml(self) -> None:
             path = filedialog.askopenfilename(
                 parent=self,
@@ -2599,6 +2881,237 @@ def run_sam3dinov3(existing_root: Any | None = None) -> None:
             )
             if path:
                 self.intrinsics_toml_var.set(path)
+
+        def _preview_targets(self) -> None:
+            try:
+                video = Path(self.input_var.get().strip()).expanduser()
+                output = Path(self.output_var.get().strip()).expanduser()
+                if not video.is_file() or not self.output_var.get().strip():
+                    raise ValueError("Preview needs one video file and an output folder.")
+                folder = output / f"{video.stem}_targets"
+                self.config(cursor="watch")
+                self.update()
+                code = _launch_preview(video, folder, 0, int(self.device_var.get()))
+                self.config(cursor="")
+                if code != 0:
+                    raise RuntimeError(f"Preview failed (exit {code}); see the terminal.")
+                self.preview_json = folder / targets.PREVIEW_JSON
+                self.target_var.set(True)
+                self.ball_box = None
+                self._show_preview(folder / targets.PREVIEW_PNG)
+            except (ValueError, RuntimeError, OSError) as exc:
+                self.config(cursor="")
+                messagebox.showerror("SAM3+DINOv3 3D", str(exc), parent=self)
+
+        def _image_window(
+            self,
+            image: Any,
+            title: str,
+            on_box: Any,
+            tag: Any = lambda: ("ball", "orange"),
+        ) -> tk.Toplevel:
+            """Show ``image`` scaled to the screen; a drag reports a box in image pixels."""
+            from PIL import ImageTk
+
+            scale = min(
+                1.0,
+                (self.winfo_screenwidth() - 80) / image.width,
+                (self.winfo_screenheight() - 160) / image.height,
+            )
+            shown = image.resize((round(image.width * scale), round(image.height * scale)))
+            window = tk.Toplevel(self)
+            window.title(title)
+            canvas = tk.Canvas(window, width=shown.width, height=shown.height)
+            canvas.pack()
+            photo = ImageTk.PhotoImage(shown, master=window)
+            canvas.create_image(0, 0, image=photo, anchor="nw")
+            canvas.photo = photo  # ty: ignore[unresolved-attribute]  # keep a reference
+            start: list[float] = []
+
+            def _press(event: Any) -> None:
+                name, color = tag()
+                start[:] = [event.x, event.y]
+                canvas.delete(name)
+                canvas.create_rectangle(*start, *start, outline=color, width=2, tags=name)
+
+            def _drag(event: Any) -> None:
+                canvas.coords(tag()[0], *start, event.x, event.y)
+
+            def _release(event: Any) -> None:
+                x1, x2 = sorted((start[0], event.x))
+                y1, y2 = sorted((start[1], event.y))
+                if x2 - x1 >= 3 and y2 - y1 >= 3:
+                    box = (x1 / scale, y1 / scale, x2 / scale, y2 / scale)
+                    on_box(tag()[0], box)
+
+            canvas.bind("<ButtonPress-1>", _press)
+            canvas.bind("<B1-Motion>", _drag)
+            canvas.bind("<ButtonRelease-1>", _release)
+            return window
+
+        def _show_preview(self, image_path: Path) -> None:
+            """Numbered first frame; drag a rectangle when the ball was not detected."""
+            from PIL import Image
+
+            def _set_ball(_name: str, box: tuple[float, float, float, float]) -> None:
+                self.ball_box = box
+                self.ball_id_var.set("")
+
+            self._image_window(
+                Image.open(image_path),
+                "Targets: note the P / B numbers, or drag a box around the ball",
+                _set_ball,
+            )
+
+        def _browse_regions(self) -> None:
+            path = filedialog.askopenfilename(
+                parent=self,
+                title="Select regions.toml",
+                filetypes=[("TOML", "*.toml"), ("All", "*.*")],
+            )
+            if path:
+                self.regions_var.set(path)
+
+        def _draw_regions(self) -> None:
+            """Draw a start region on the first frame and say which objects are in it."""
+            from PIL import Image
+
+            try:
+                source = Path(self.input_var.get().strip()).expanduser()
+                if not self.input_var.get().strip() or not source.exists():
+                    raise ValueError("Select an input video or folder first.")
+                videos = _find_videos(source)
+                if not videos and source.is_dir():  # recursive batch: first video below
+                    folders = find_batch_directories(source, -1)
+                    videos = _find_videos(folders[0]) if folders else []
+                if not videos:
+                    raise ValueError(f"No supported videos found under: {source}")
+                cap = cv2.VideoCapture(str(videos[0]))
+                ok, frame = cap.read()
+                cap.release()
+                if not ok:
+                    raise RuntimeError(f"Could not read the first frame of {videos[0].name}")
+            except (ValueError, RuntimeError, OSError) as exc:
+                messagebox.showerror("SAM3+DINOv3 3D", str(exc), parent=self)
+                return
+            height, width = frame.shape[:2]
+            objects: dict[str, tuple[float, float, float, float]] = {}
+            pending: dict[str, tuple[float, float, float, float]] = {}
+
+            def _keep(_name: str, box: tuple[float, float, float, float]) -> None:
+                pending["box"] = (
+                    max(0.0, box[0] / width),
+                    max(0.0, box[1] / height),
+                    min(1.0, box[2] / width),
+                    min(1.0, box[3] / height),
+                )
+
+            window = self._image_window(
+                Image.fromarray(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)),
+                f"Start regions on {videos[0].name}: drag a box, tick what is inside",
+                _keep,
+                tag=lambda: ("region", "yellow"),
+            )
+            person_var = tk.BooleanVar(value=True)
+            ball_var = tk.BooleanVar(value=True)
+            other_var = tk.StringVar()
+            added = tk.StringVar(value="No object added yet.")
+
+            def _add() -> bool:
+                names = [n for n, v in (("person", person_var), ("ball", ball_var)) if v.get()]
+                names += [targets.canonical_name(n) for n in other_var.get().split(",")]
+                names = [n for n in names if n]
+                if "box" not in pending or not names:
+                    messagebox.showerror(
+                        "SAM3+DINOv3 3D",
+                        "Drag a box and tick (or type) at least one object.",
+                        parent=window,
+                    )
+                    return False
+                for name in names:
+                    objects[name] = pending["box"]
+                pending.clear()
+                added.set("Added: " + ", ".join(objects))
+                # The next box is for something that starts elsewhere.
+                person_var.set(False)
+                ball_var.set(False)
+                other_var.set("")
+                return True
+
+            def _save() -> None:
+                if "box" in pending and not _add():
+                    return
+                if "person" not in objects:
+                    messagebox.showerror(
+                        "SAM3+DINOv3 3D",
+                        "One region must contain the Person.",
+                        parent=window,
+                    )
+                    return
+                folder = self.output_var.get().strip() or str(videos[0].parent)
+                path = filedialog.asksaveasfilename(
+                    parent=window,
+                    title="Save regions",
+                    initialdir=folder,
+                    initialfile="targets_regions.toml",
+                    defaultextension=".toml",
+                    filetypes=[("TOML", "*.toml")],
+                )
+                if not path:
+                    return
+                try:
+                    targets.save_regions(Path(path), objects)
+                    targets.load_regions(Path(path))
+                except (ValueError, OSError) as exc:
+                    messagebox.showerror("SAM3+DINOv3 3D", str(exc), parent=window)
+                    return
+                self.regions_var.set(path)
+                window.destroy()
+
+            bar = ttk.Frame(window, padding=6)
+            bar.pack()
+            ttk.Label(bar, text="In this box:").pack(side="left")
+            ttk.Checkbutton(bar, text="Person", variable=person_var).pack(side="left", padx=4)
+            ttk.Checkbutton(bar, text="Ball", variable=ball_var).pack(side="left", padx=4)
+            ttk.Label(bar, text="Others (English, comma):").pack(side="left", padx=(8, 2))
+            ttk.Entry(bar, textvariable=other_var, width=24).pack(side="left")
+            ttk.Button(bar, text="Add box", command=_add).pack(side="left", padx=8)
+            ttk.Button(bar, text="Save regions", command=_save).pack(side="left", padx=4)
+            ttk.Label(window, textvariable=added).pack(pady=(0, 6))
+
+        def _check_selection(self) -> None:
+            """Run only the region selection, keeping this window open."""
+            try:
+                source = Path(self.input_var.get().strip()).expanduser()
+                regions = Path(self.regions_var.get().strip()).expanduser()
+                output = self.output_var.get().strip()
+                if not self.input_var.get().strip() or not source.exists() or not output:
+                    raise ValueError("Select the input and the output folder first.")
+                if not regions.is_file():
+                    raise ValueError("Draw or select a regions TOML first.")
+                targets.load_regions(regions)
+                cmd = [sys.executable, "-u", str(Path(__file__).resolve())]
+                cmd += ["-i", str(source), "-o", str(Path(output).expanduser())]
+                cmd += ["--regions", str(regions), "--select-only"]
+                cmd += ["--device", str(max(0, int(self.device_var.get())))]
+                if self.recursive_var.get():
+                    cmd += ["--recursive", "--depth", self.depth_var.get().strip() or "-1"]
+                _log("Check selection CLI: " + shlex.join(cmd))
+                self.config(cursor="watch")
+                self.update()
+                code = subprocess.run(cmd, check=False).returncode
+                self.config(cursor="")
+                if code != 0:
+                    raise RuntimeError(f"Selection failed (exit {code}); see the terminal.")
+                messagebox.showinfo(
+                    "SAM3+DINOv3 3D",
+                    "Check the PNGs and selection_report.csv in the 'selection' folder "
+                    f"under {output} (path printed in the terminal). Then press Run.",
+                    parent=self,
+                )
+            except (ValueError, RuntimeError, OSError) as exc:
+                self.config(cursor="")
+                messagebox.showerror("SAM3+DINOv3 3D", str(exc), parent=self)
 
         def _open_help(self) -> None:
             if _help_path().is_file():
@@ -2650,6 +3163,32 @@ def run_sam3dinov3(existing_root: Any | None = None) -> None:
                 intrinsics_toml = Path(toml_raw).expanduser() if toml_raw else None
                 if intrinsics_toml is not None and not intrinsics_toml.is_file():
                     raise ValueError(f"Intrinsics TOML not found: {intrinsics_toml}")
+                calib_raw = self.calib_var.get().strip()
+                calib_dir = Path(calib_raw).expanduser() if calib_raw else None
+                if calib_dir is not None and not calib_dir.is_dir():
+                    raise ValueError(f"Calibration folder not found: {calib_dir}")
+                target_preview = person_id = ball_id = ball_box = None
+                regions_raw = self.regions_var.get().strip()
+                regions = Path(regions_raw).expanduser() if regions_raw else None
+                if regions is not None:
+                    if self.target_var.get():
+                        raise ValueError(
+                            "Use either a Regions TOML or the first-frame IDs, not both."
+                        )
+                    if sam_results is not None:
+                        raise ValueError("Regions cannot be used with existing SAM results.")
+                    targets.load_regions(regions)
+                if self.target_var.get():
+                    if self.preview_json is None:
+                        raise ValueError("Press Preview… first, then type the Person ID.")
+                    target_preview = self.preview_json
+                    person_id = int(self.person_id_var.get())
+                    ball_raw = self.ball_id_var.get().strip()
+                    ball_id = int(ball_raw) if ball_raw else None
+                    ball_box = None if ball_raw else self.ball_box
+                    targets.resolve_selection(
+                        input_path, target_preview, person_id, ball_id, ball_box=ball_box
+                    )
                 result = Sam3dGuiSettings(
                     input_path=input_path,
                     output_parent=output_parent,
@@ -2671,8 +3210,14 @@ def run_sam3dinov3(existing_root: Any | None = None) -> None:
                     focal_px=focal_px,
                     intrinsics_toml=intrinsics_toml,
                     weights_dir=weights_dir,
+                    target_preview=target_preview,
+                    person_id=person_id,
+                    ball_id=ball_id,
+                    ball_box=ball_box,
+                    regions=regions,
+                    calib_dir=calib_dir,
                 )
-            except (ValueError, RuntimeError) as exc:
+            except (ValueError, RuntimeError, OSError) as exc:
                 messagebox.showerror("SAM3+DINOv3 3D", str(exc), parent=self)
                 return
             if recursive:
@@ -2888,6 +3433,45 @@ def _build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Do not silence the upstream per-frame model chatter",
     )
+    parser.add_argument(
+        "--preview-targets",
+        action="store_true",
+        help="Detect people and balls on --sam-frame, write the numbered image and exit",
+    )
+    parser.add_argument(
+        "--targets", type=Path, default=None, help="targets_preview.json from --preview-targets"
+    )
+    parser.add_argument(
+        "--person-id", type=int, default=None, help="Follow only this person (P number)"
+    )
+    parser.add_argument(
+        "--ball-id", type=int, default=None, help="Also follow this ball (B number)"
+    )
+    parser.add_argument(
+        "--object-id",
+        action="append",
+        default=None,
+        metavar="NAME=N",
+        help="Also follow another object of the preview JSON (repeatable)",
+    )
+    box_help = "x1 y1 x2 y2 in pixels on --sam-frame (instead of an ID)"
+    parser.add_argument("--person-box", type=float, nargs=4, default=None, help=box_help)
+    parser.add_argument("--ball-box", type=float, nargs=4, default=None, help=box_help)
+    parser.add_argument(
+        "--regions",
+        type=Path,
+        default=None,
+        help="regions.toml: choose the objects by initial region (works on folders)",
+    )
+    parser.add_argument(
+        "--select-only",
+        action="store_true",
+        help="With --regions: only write the chosen-target images and report",
+    )
+    lab.add_lab_arguments(parser)
+    parser.add_argument(
+        "--no-lab", action="store_true", help="Do not write the Z-up *_rec3d_lab files"
+    )
     parser.add_argument("--sam-frame", type=int, default=0)
     parser.add_argument("--sam-checkpoint", type=Path, default=None)
     parser.add_argument("--sam-max-frames", type=int, default=None)
@@ -2907,6 +3491,96 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--worker-output-dir", type=Path, default=None, help=argparse.SUPPRESS)
     parser.add_argument("--worker-sam-dir", type=Path, default=None, help=argparse.SUPPRESS)
     return parser
+
+
+def _launch_preview(
+    video: Path, output: Path, frame: int, device: int, checkpoint: Path | None = None
+) -> int:
+    cmd = [
+        sys.executable,
+        "-u",
+        str(Path(targets.__file__).resolve()),
+        "preview",
+        "-i",
+        str(video.expanduser().resolve()),
+        "-o",
+        str(output.expanduser().resolve()),
+        "--frame",
+        str(max(0, int(frame))),
+    ]
+    _add_if_value(cmd, "--checkpoint", checkpoint)
+    _log("Preview CLI: " + shlex.join(cmd))
+    return int(run_isolated_gpu_subprocess(cmd, device=int(device)).returncode)
+
+
+def _lab_outputs(output_dir: Path, args: argparse.Namespace, *, fresh: bool) -> str | None:
+    """Lab-frame copy of the 3D of one video; returns its mode (never fails the run)."""
+    if getattr(args, "no_lab", False):
+        return None
+    options = lab.lab_options(args)
+    try:
+        if not fresh and lab.is_up_to_date(output_dir, options):
+            return lab.current_mode(output_dir)
+        info = lab.write_lab_outputs(output_dir, **options)
+    except Exception as exc:
+        _log(f"WARNING: lab-frame 3D not written for {output_dir.name}: {exc}")
+        return f"failed: {exc}"
+    return None if info is None else info["mode"]
+
+
+def _select_by_regions(videos: list[Path], output_base: Path, args: argparse.Namespace) -> Path:
+    """Run the region selection (one isolated process, one SAM 3 load)."""
+    out_dir = output_base / targets.SELECTION_DIR
+    out_dir.mkdir(parents=True, exist_ok=True)
+    request = out_dir / "selection_request.json"
+    payload = {
+        "videos": [str(v) for v in videos],
+        "regions": targets.load_regions(args.regions),
+        "out_dir": str(out_dir),
+        "start_frame": max(0, int(args.sam_frame)),
+        "checkpoint": str(args.sam_checkpoint) if args.sam_checkpoint else None,
+    }
+    request.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+    cmd = [
+        sys.executable,
+        "-u",
+        str(Path(targets.__file__).resolve()),
+        "select",
+        "--request",
+        str(request),
+    ]
+    _log("Selection CLI: " + shlex.join(cmd))
+    result = run_isolated_gpu_subprocess(cmd, device=int(args.device))
+    if result.returncode != 0:
+        raise RuntimeError(f"target selection failed with subprocess exit={result.returncode}")
+    return out_dir
+
+
+def _region_video_args(
+    video: Path, selection_dir: Path, args: argparse.Namespace
+) -> tuple[argparse.Namespace | None, str]:
+    """Per-video copy of ``args`` in ID mode, or ``(None, reason)`` when nobody was chosen."""
+    regions = targets.load_regions(args.regions)
+    signature = targets.regions_hash(regions)
+    folder = selection_dir / video.stem
+    data = targets.load_saved_choice(folder, video, signature)
+    if data is None:
+        return None, "selection failed (see selection_report.csv)"
+    chosen = data.get("chosen", {})
+    if chosen.get("person") is None:
+        return None, "no_person"
+    video_args = argparse.Namespace(**vars(args))
+    video_args.regions = None
+    video_args.region_tag = signature[:6]
+    video_args.targets = folder / targets.PREVIEW_JSON
+    video_args.person_id = int(chosen["person"])
+    video_args.ball_id = None if chosen.get("ball") is None else int(chosen["ball"])
+    video_args.object_id = [
+        f"{name}={int(number)}"
+        for name, number in chosen.items()
+        if name not in ("person", "ball") and number is not None
+    ] or None
+    return video_args, ""
 
 
 def _run_directory_batch(
@@ -2965,27 +3639,59 @@ def _run_directory_batch(
         print(f"Dry-run report: {report}", flush=True)
         return None
 
-    completed_count = sum(
-        1 for video in videos if load_completed_summary(output_base / video.stem) is not None
-    )
+    # (video, args, selection, output folder): each video has its own targets.
+    plan: list[tuple[Path, argparse.Namespace, dict[str, Any] | None, Path]] = []
+    skipped: list[str] = []
+    failed: list[str] = []
+    selection_dir = None
+    if getattr(args, "regions", None) is not None:
+        selection_dir = _select_by_regions(videos, output_base, args)
+        if args.select_only:
+            _log(f"Selection only: check the PNGs and {targets.REPORT_CSV} in {selection_dir}")
+            return None
+    for video in videos:
+        video_args: argparse.Namespace | None = args
+        if selection_dir is not None:
+            video_args, reason = _region_video_args(video, selection_dir, args)
+            if video_args is None:
+                (skipped if reason == "no_person" else failed).append(f"{video.name}: {reason}")
+                _log(f"[SKIP] {video.name}: {reason}")
+                continue
+        try:
+            selection = _target_selection(video_args, video) if _target_mode(video_args) else None
+        except (ValueError, OSError, RuntimeError) as exc:
+            failed.append(f"{video.name}: {exc}")
+            _log(f"ERROR: {failed[-1]}")
+            continue
+        name = _video_dir_name(video, selection, getattr(video_args, "region_tag", None))
+        plan.append((video, video_args, selection, output_base / name))
+
+    def _done(output_dir: Path, selection: dict[str, Any] | None) -> dict[str, Any] | None:
+        summary = load_completed_summary(output_dir)
+        signature = targets.selection_signature(selection)
+        return summary if summary and summary.get("targets") == signature else None
+
+    completed_count = sum(1 for _, _, selection, out in plan if _done(out, selection))
     _log(
-        f"Resume: {completed_count}/{len(videos)} videos already completed, "
-        f"{len(videos) - completed_count} remaining"
+        f"Resume: {completed_count}/{len(plan)} videos already completed, "
+        f"{len(plan) - completed_count} remaining"
     )
 
     os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
-    failed: list[str] = []
     summaries: list[dict[str, Any]] = []
+    lab_modes: dict[str, str] = {}
     use_isolation = not args.no_isolate_batch
     single_video = len(videos) == 1
 
-    for index, video in enumerate(videos, start=1):
-        output_dir = output_base / video.stem
+    for index, (video, video_args, selection, output_dir) in enumerate(plan, start=1):
         if resume_flag:
-            done = load_completed_summary(output_dir)
+            done = _done(output_dir, selection)
             if done is not None:
                 summaries.append(done)
                 _log(f"[SKIP] Already processed: {video.name}")
+                mode = _lab_outputs(output_dir, args, fresh=False)
+                if mode:
+                    lab_modes[video.name] = mode
                 continue
 
         sam_dir: Path | None = None
@@ -2999,18 +3705,18 @@ def _run_directory_batch(
                 _log(f"ERROR: {failed[-1]}")
                 continue
         else:
-            sam_dir = find_local_sam_dir(output_dir, expected_frames=_video_frame_count(video))
+            sam_dir = _reusable_local_sam(output_dir, video, selection)
             if sam_dir is None:
                 prepare_sam_rerun_dir(output_dir)
 
-        _log(f"Video {index}/{len(videos)}: {video.name}")
+        _log(f"Video {index}/{len(plan)}: {video.name}")
         try:
             if use_isolation:
                 cmd = build_worker_command(
                     video,
                     output_parent,
                     output_dir,
-                    args,
+                    video_args,
                     sam_dir=sam_dir,
                 )
                 _log("Isolated worker CLI: " + shlex.join(cmd))
@@ -3030,7 +3736,7 @@ def _run_directory_batch(
                     )
                 summaries.append(completed)
             else:
-                worker_args = argparse.Namespace(**vars(args))
+                worker_args = argparse.Namespace(**vars(video_args))
                 worker_args.worker_sam_dir = sam_dir
                 summaries.append(
                     _process_one_video(
@@ -3040,6 +3746,9 @@ def _run_directory_batch(
                         single_video=single_video,
                     )
                 )
+            mode = _lab_outputs(output_dir, args, fresh=True)
+            if mode:
+                lab_modes[video.name] = mode
         except Exception as exc:
             failed.append(f"{video.name}: {exc}")
             _log(f"ERROR: {failed[-1]}")
@@ -3050,13 +3759,18 @@ def _run_directory_batch(
         "output": str(output_base),
         "succeeded": len(summaries),
         "failed": failed,
+        "skipped": skipped,
+        "lab_frame": lab_modes,
         "videos": summaries,
     }
     (output_base / "sam3dinov3_batch_summary.json").write_text(
         json.dumps(batch_summary, indent=2) + "\n",
         encoding="utf-8",
     )
-    _log(f"Batch done: {len(summaries)}/{len(videos)} succeeded -> {output_base}")
+    _log(
+        f"Batch done: {len(summaries)}/{len(videos)} succeeded, {len(skipped)} skipped, "
+        f"{len(failed)} failed -> {output_base}"
+    )
     return len(summaries), len(failed), output_base
 
 
@@ -3097,7 +3811,45 @@ def main() -> None:
         if args.depth < -1 or args.depth > 99:
             parser.error("--depth must be -1 (unlimited), 0 (root only), or 1-99.")
 
-    if not args.dry_run:
+    if args.targets is not None and not args.targets.is_file():
+        parser.error(f"--targets not found: {args.targets}")
+    for name in ("calib_dir", "dlt2d", "ref2d", "calib_pixels"):
+        value = getattr(args, name)
+        if value is not None and not value.expanduser().exists():
+            parser.error(f"--{name.replace('_', '-')} not found: {value}")
+    if args.select_only and args.regions is None:
+        parser.error("--select-only requires --regions")
+    if args.regions is not None:
+        if _target_mode(args) or args.preview_targets or args.sam_results is not None:
+            parser.error(
+                "--regions cannot be combined with --targets, --person-id, --ball-id, "
+                "--object-id, --person-box, --ball-box, --preview-targets or --sam-results"
+            )
+        if args.sam_frame:
+            parser.error("--sam-frame cannot be used with --regions: see [search] in the TOML")
+        try:
+            targets.load_regions(args.regions)
+        except ValueError as exc:
+            parser.error(str(exc))
+    if (args.preview_targets or _target_mode(args)) and (
+        args.recursive or not args.input.expanduser().is_file()
+    ):
+        parser.error("target IDs are per video: give one video file as --input")
+    if args.preview_targets:
+        if args.output is None:
+            parser.error("--preview-targets requires --output")
+        raise SystemExit(
+            _launch_preview(
+                args.input, args.output, args.sam_frame, args.device, args.sam_checkpoint
+            )
+        )
+    if _target_mode(args):
+        try:
+            _target_selection(args, args.input.expanduser().resolve())
+        except (ValueError, OSError, RuntimeError) as exc:
+            parser.error(str(exc))
+
+    if not args.dry_run and not args.select_only:
         # Preflight: verify SAM 3D Body weights AND importability before running SAM 3
         ensure_sam3d_ready(args.weights_dir)
 
